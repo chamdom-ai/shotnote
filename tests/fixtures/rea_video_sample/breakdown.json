@@ -1,0 +1,625 @@
+{
+ "schema": "rea_video.breakdown.v1",
+ "tool": {
+  "name": "rea-video",
+  "version": "0.1.0"
+ },
+ "lang": "en",
+ "source": {
+  "path": "sample.mp4",
+  "filename": "sample.mp4",
+  "sha256_head": "39d3b74424e86a83d0704b4b439a6640fb69319720f16f2344171b4cb165373b",
+  "width": 1280,
+  "height": 720,
+  "fps": 30.0,
+  "duration": 10.0,
+  "vcodec": "h264",
+  "aspect_ratio": "16:9",
+  "has_audio": true,
+  "rotation": 0
+ },
+ "shots": [
+  {
+   "id": "shot_001",
+   "index": 1,
+   "start": 0.0,
+   "end": 2.0,
+   "duration": 2.0,
+   "start_frame": 0,
+   "end_frame": 60,
+   "transition_in": "start",
+   "beats": [],
+   "features": {
+    "camera": "smooth_move",
+    "camera_traj": "static"
+   },
+   "aspects": {
+    "camera": {
+     "measured": {
+      "support": "moving",
+      "motion": "smooth_move",
+      "move": null,
+      "trajectory": "static",
+      "shake": 0.348
+     }
+    }
+   },
+   "text": {
+    "tracks": []
+   },
+   "layers": [],
+   "assets": {
+    "sheet": "shots/shot_001.jpg",
+    "first_frame": "shots/shot_001_first.jpg",
+    "last_frame": "shots/shot_001_last.jpg",
+    "strip": "shots/shot_001_strip.jpg"
+   },
+   "vlm": null,
+   "base": {
+    "label": "code_render",
+    "label_zh": "code / template render",
+    "confidence": 0.943,
+    "decided_by": "fused_agent"
+   },
+   "material": {
+    "origin": "rendered",
+    "origin_zh": "rendered by the creator",
+    "has_real_material": false,
+    "uncertain": false,
+    "items": [],
+    "references": []
+   },
+   "verdict": "code / template render",
+   "review": {
+    "description": "Full-frame colour bars in red, green, yellow, blue, magenta and cyan. A rainbow line sweeps down from the upper left while a small grey bar turns like a clock hand and a checkered patch stays put. Fixed frame.",
+    "replication": {
+     "video_prompt": "diagonal rainbow line sweeping across vertical colour bars, rotating grey bar, flat vector graphics, fixed camera",
+     "video_prompt_en": "diagonal rainbow line sweeping across vertical colour bars, rotating grey bar, flat vector graphics, fixed camera"
+    },
+    "aspects": {},
+    "narrative": {
+     "role": "hook",
+     "point": "Open on the busiest picture"
+    },
+    "performance": null,
+    "overlay_text": null,
+    "_by": "agent"
+   },
+   "narrative": {
+    "role": "hook",
+    "point": "Open on the busiest picture",
+    "role_zh": "grab attention",
+    "source": "agent"
+   }
+  },
+  {
+   "id": "shot_002",
+   "index": 2,
+   "start": 2.0,
+   "end": 3.5,
+   "duration": 1.5,
+   "start_frame": 60,
+   "end_frame": 105,
+   "transition_in": "cut",
+   "beats": [],
+   "features": {
+    "camera": "unknown",
+    "camera_traj": "static"
+   },
+   "aspects": {
+    "camera": {
+     "measured": {
+      "support": null,
+      "motion": "unknown",
+      "move": null,
+      "trajectory": "static",
+      "shake": 0.0
+     }
+    }
+   },
+   "text": {
+    "tracks": []
+   },
+   "layers": [],
+   "assets": {
+    "sheet": "shots/shot_002.jpg",
+    "first_frame": "shots/shot_002_first.jpg",
+    "last_frame": "shots/shot_002_last.jpg",
+    "strip": "shots/shot_002_strip.jpg"
+   },
+   "vlm": null,
+   "base": {
+    "label": "code_render",
+    "label_zh": "code / template render",
+    "confidence": 0.97,
+    "decided_by": "fused_agent"
+   },
+   "material": {
+    "origin": "rendered",
+    "origin_zh": "rendered by the creator",
+    "has_real_material": false,
+    "uncertain": false,
+    "items": [],
+    "references": []
+   },
+   "verdict": "code / template render",
+   "review": {
+    "description": "An empty dark navy field fills the frame. Nothing moves.",
+    "replication": {
+     "video_prompt": "plain dark navy background, nothing moves, fixed camera",
+     "video_prompt_en": "plain dark navy background, nothing moves, fixed camera"
+    },
+    "aspects": {},
+    "narrative": {
+     "role": "context",
+     "point": "Pause on plain colour"
+    },
+    "performance": null,
+    "overlay_text": null,
+    "_by": "agent"
+   },
+   "narrative": {
+    "role": "context",
+    "point": "Pause on plain colour",
+    "role_zh": "set the scene",
+    "source": "agent"
+   }
+  },
+  {
+   "id": "shot_003",
+   "index": 3,
+   "start": 3.5,
+   "end": 4.0,
+   "duration": 0.5,
+   "start_frame": 105,
+   "end_frame": 120,
+   "transition_in": "fade",
+   "transition": {
+    "type": "fade",
+    "start": 2.0,
+    "end": 3.5,
+    "duration": 1.5,
+    "via": "black"
+   },
+   "beats": [],
+   "features": {
+    "camera": "static",
+    "camera_traj": "static"
+   },
+   "aspects": {
+    "camera": {
+     "measured": {
+      "support": "fixed",
+      "motion": "static",
+      "move": null,
+      "trajectory": "static",
+      "shake": 0.0
+     }
+    }
+   },
+   "text": {
+    "tracks": []
+   },
+   "layers": [],
+   "assets": {
+    "sheet": "shots/shot_003.jpg",
+    "first_frame": "shots/shot_003_first.jpg",
+    "last_frame": "shots/shot_003_last.jpg",
+    "strip": "shots/shot_003_strip.jpg"
+   },
+   "vlm": null,
+   "base": {
+    "label": "code_render",
+    "label_zh": "code / template render",
+    "confidence": 0.97,
+    "decided_by": "fused_agent"
+   },
+   "material": {
+    "origin": "rendered",
+    "origin_zh": "rendered by the creator",
+    "has_real_material": false,
+    "uncertain": false,
+    "items": [],
+    "references": []
+   },
+   "verdict": "code / template render",
+   "review": {
+    "description": "Broadcast colour bars: seven tall bars above a thin strip and a row of black, white and dark blue blocks. Nothing moves.",
+    "replication": {
+     "video_prompt": "broadcast colour bars, flat graphics, fixed camera",
+     "video_prompt_en": "broadcast colour bars, flat graphics, fixed camera"
+    },
+    "aspects": {},
+    "narrative": {
+     "role": "info",
+     "point": "Show the reference pattern"
+    },
+    "performance": null,
+    "overlay_text": null,
+    "_by": "agent"
+   },
+   "narrative": {
+    "role": "info",
+    "point": "Show the reference pattern",
+    "role_zh": "add information",
+    "source": "agent"
+   }
+  },
+  {
+   "id": "shot_004",
+   "index": 4,
+   "start": 4.0,
+   "end": 4.4,
+   "duration": 0.4,
+   "start_frame": 120,
+   "end_frame": 132,
+   "transition_in": "cut",
+   "beats": [],
+   "features": {
+    "camera": "planar_zoom_pan",
+    "camera_traj": "push_in"
+   },
+   "aspects": {
+    "camera": {
+     "measured": {
+      "support": "fixed",
+      "motion": "planar_zoom_pan",
+      "move": "push-in",
+      "trajectory": "push_in",
+      "shake": 0.0
+     }
+    }
+   },
+   "text": {
+    "tracks": []
+   },
+   "layers": [],
+   "assets": {
+    "sheet": "shots/shot_004.jpg",
+    "first_frame": "shots/shot_004_first.jpg",
+    "last_frame": "shots/shot_004_last.jpg"
+   },
+   "vlm": null,
+   "base": {
+    "label": "code_render",
+    "label_zh": "code / template render",
+    "confidence": 0.721,
+    "decided_by": "fused_agent"
+   },
+   "material": {
+    "origin": "rendered",
+    "origin_zh": "rendered by the creator",
+    "has_real_material": false,
+    "uncertain": false,
+    "items": [],
+    "references": []
+   },
+   "verdict": "code / template render",
+   "review": {
+    "description": "A Mandelbrot fractal with green and red lobes on a pink glow. The view pushes in slowly toward the centre.",
+    "replication": {
+     "video_prompt": "mandelbrot fractal on pink glow, slow push in, saturated colours",
+     "video_prompt_en": "mandelbrot fractal on pink glow, slow push in, saturated colours"
+    },
+    "aspects": {},
+    "narrative": {
+     "role": "turn",
+     "point": "Break the pattern with an organic shape"
+    },
+    "performance": null,
+    "overlay_text": null,
+    "_by": "agent"
+   },
+   "narrative": {
+    "role": "turn",
+    "point": "Break the pattern with an organic shape",
+    "role_zh": "turn",
+    "source": "agent"
+   }
+  },
+  {
+   "id": "shot_005",
+   "index": 5,
+   "start": 4.4,
+   "end": 5.0,
+   "duration": 0.6,
+   "start_frame": 132,
+   "end_frame": 150,
+   "transition_in": "cut",
+   "beats": [],
+   "features": {
+    "camera": "static",
+    "camera_traj": "static"
+   },
+   "aspects": {
+    "camera": {
+     "measured": {
+      "support": "fixed",
+      "motion": "static",
+      "move": null,
+      "trajectory": "static",
+      "shake": 0.417
+     }
+    }
+   },
+   "text": {
+    "tracks": []
+   },
+   "layers": [],
+   "assets": {
+    "sheet": "shots/shot_005.jpg",
+    "first_frame": "shots/shot_005_first.jpg",
+    "last_frame": "shots/shot_005_last.jpg",
+    "strip": "shots/shot_005_strip.jpg"
+   },
+   "vlm": null,
+   "base": {
+    "label": "code_render",
+    "label_zh": "code / template render",
+    "confidence": 0.966,
+    "decided_by": "fused_agent"
+   },
+   "material": {
+    "origin": "rendered",
+    "origin_zh": "rendered by the creator",
+    "has_real_material": false,
+    "uncertain": false,
+    "items": [],
+    "references": []
+   },
+   "verdict": "code / template render",
+   "review": {
+    "description": "Three horizontal bands fade from black on the left to red, green and blue on the right. Nothing moves.",
+    "replication": {
+     "video_prompt": "three horizontal gradients from black to red, green and blue, fixed camera",
+     "video_prompt_en": "three horizontal gradients from black to red, green and blue, fixed camera"
+    },
+    "aspects": {},
+    "narrative": {
+     "role": "info",
+     "point": "Show the three primary colours"
+    },
+    "performance": null,
+    "overlay_text": null,
+    "_by": "agent"
+   },
+   "narrative": {
+    "role": "info",
+    "point": "Show the three primary colours",
+    "role_zh": "add information",
+    "source": "agent"
+   }
+  },
+  {
+   "id": "shot_006",
+   "index": 6,
+   "start": 5.0,
+   "end": 7.0,
+   "duration": 2.0,
+   "start_frame": 150,
+   "end_frame": 210,
+   "transition_in": "cut",
+   "beats": [],
+   "features": {
+    "camera": "unknown",
+    "camera_traj": "static"
+   },
+   "aspects": {
+    "camera": {
+     "measured": {
+      "support": null,
+      "motion": "unknown",
+      "move": null,
+      "trajectory": "static",
+      "shake": 0.0
+     }
+    }
+   },
+   "text": {
+    "tracks": []
+   },
+   "layers": [],
+   "assets": {
+    "sheet": "shots/shot_006.jpg",
+    "first_frame": "shots/shot_006_first.jpg",
+    "last_frame": "shots/shot_006_last.jpg",
+    "strip": "shots/shot_006_strip.jpg"
+   },
+   "vlm": null,
+   "base": {
+    "label": "code_render",
+    "label_zh": "code / template render",
+    "confidence": 0.97,
+    "decided_by": "fused_agent"
+   },
+   "material": {
+    "origin": "rendered",
+    "origin_zh": "rendered by the creator",
+    "has_real_material": false,
+    "uncertain": false,
+    "items": [],
+    "references": []
+   },
+   "verdict": "code / template render",
+   "review": {
+    "description": "A plain warm gold field fills the frame. Nothing moves.",
+    "replication": {
+     "video_prompt": "plain warm gold background, nothing moves, fixed camera",
+     "video_prompt_en": "plain warm gold background, nothing moves, fixed camera"
+    },
+    "aspects": {},
+    "narrative": {
+     "role": "mood",
+     "point": "Rest on a warm colour"
+    },
+    "performance": null,
+    "overlay_text": null,
+    "_by": "agent"
+   },
+   "narrative": {
+    "role": "mood",
+    "point": "Rest on a warm colour",
+    "role_zh": "set the mood",
+    "source": "agent"
+   }
+  },
+  {
+   "id": "shot_007",
+   "index": 7,
+   "start": 7.0,
+   "end": 7.8,
+   "duration": 0.8,
+   "start_frame": 210,
+   "end_frame": 234,
+   "transition_in": "fade",
+   "transition": {
+    "type": "fade",
+    "start": 5.0,
+    "end": 7.0,
+    "duration": 2.0,
+    "via": "black"
+   },
+   "beats": [],
+   "features": {
+    "camera": "static",
+    "camera_traj": "static"
+   },
+   "aspects": {
+    "camera": {
+     "measured": {
+      "support": "fixed",
+      "motion": "static",
+      "move": null,
+      "trajectory": "static",
+      "shake": 0.944
+     }
+    }
+   },
+   "text": {
+    "tracks": []
+   },
+   "layers": [],
+   "assets": {
+    "sheet": "shots/shot_007.jpg",
+    "first_frame": "shots/shot_007_first.jpg",
+    "last_frame": "shots/shot_007_last.jpg",
+    "strip": "shots/shot_007_strip.jpg"
+   },
+   "vlm": null,
+   "base": {
+    "label": "code_render",
+    "label_zh": "code / template render",
+    "confidence": 0.963,
+    "decided_by": "fused_agent"
+   },
+   "material": {
+    "origin": "rendered",
+    "origin_zh": "rendered by the creator",
+    "has_real_material": false,
+    "uncertain": false,
+    "items": [],
+    "references": []
+   },
+   "verdict": "code / template render",
+   "review": {
+    "description": "Three stacked gradients: grey from black to white, olive to violet, and green to pink. Nothing moves.",
+    "replication": {
+     "video_prompt": "three stacked colour gradients, fixed camera",
+     "video_prompt_en": "three stacked colour gradients, fixed camera"
+    },
+    "aspects": {},
+    "narrative": {
+     "role": "info",
+     "point": "Show brightness and colour ramps"
+    },
+    "performance": null,
+    "overlay_text": null,
+    "_by": "agent"
+   },
+   "narrative": {
+    "role": "info",
+    "point": "Show brightness and colour ramps",
+    "role_zh": "add information",
+    "source": "agent"
+   }
+  },
+  {
+   "id": "shot_008",
+   "index": 8,
+   "start": 7.8,
+   "end": 10.0,
+   "duration": 2.2,
+   "start_frame": 234,
+   "end_frame": 300,
+   "transition_in": "cut",
+   "beats": [],
+   "features": {
+    "camera": "static",
+    "camera_traj": "static"
+   },
+   "aspects": {
+    "camera": {
+     "measured": {
+      "support": "fixed",
+      "motion": "static",
+      "move": null,
+      "trajectory": "static",
+      "shake": 0.087
+     }
+    }
+   },
+   "text": {
+    "tracks": []
+   },
+   "layers": [],
+   "assets": {
+    "sheet": "shots/shot_008.jpg",
+    "first_frame": "shots/shot_008_first.jpg",
+    "last_frame": "shots/shot_008_last.jpg",
+    "strip": "shots/shot_008_strip.jpg"
+   },
+   "vlm": null,
+   "base": {
+    "label": "code_render",
+    "label_zh": "code / template render",
+    "confidence": 0.926,
+    "decided_by": "fused_agent"
+   },
+   "material": {
+    "origin": "rendered",
+    "origin_zh": "rendered by the creator",
+    "has_real_material": false,
+    "uncertain": false,
+    "items": [],
+    "references": []
+   },
+   "verdict": "code / template render",
+   "review": {
+    "description": "A test card: colour bars inside a large circle, a rainbow strip that slides sideways along the bottom, and a seconds counter on the right. Fixed frame.",
+    "replication": {
+     "video_prompt": "television test card with circle and sliding rainbow strip, seconds counter, fixed camera",
+     "video_prompt_en": "television test card with circle and sliding rainbow strip, seconds counter, fixed camera"
+    },
+    "aspects": {},
+    "narrative": {
+     "role": "payoff",
+     "point": "Close on a counter"
+    },
+    "performance": null,
+    "overlay_text": null,
+    "_by": "agent"
+   },
+   "narrative": {
+    "role": "payoff",
+    "point": "Close on a counter",
+    "role_zh": "deliver the conclusion",
+    "source": "agent"
+   }
+  }
+ ],
+ "platform_meta": {},
+ "assets": {
+  "storyboard": "storyboard.jpg",
+  "audio_timeline": "audio.png"
+ }
+}

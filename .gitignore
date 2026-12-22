@@ -1,0 +1,21 @@
+# Local tools, scratch output and generated guides
+.tools/
+.work/
+shotnote-out/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Agent-local state
+.omp/
+.claude/
+.codex/
+.agents/
+.tmp-test/
+guides/
+OVERNIGHT_GUIDE_BRIEF.md

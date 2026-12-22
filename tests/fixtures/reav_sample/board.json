@@ -1,0 +1,50 @@
+{
+  "form": "Synthetic test clip",
+  "summary": "Dense test patterns alternate with flat colour cards, with a burst of short shots in the middle.",
+  "coverage": "Unit: the shot. Quick reading: 1 shot sheet (8 tiles), 10 overview samples at 1 s, one strip at 0:03.9-0:05.1.",
+  "sections": [
+    {"start": 0, "end": 3.5, "name": "Pattern, then rest"},
+    {"start": 3.5, "end": 5.0, "name": "Burst"},
+    {"start": 5.0, "end": 10.0, "name": "Hold and close"}
+  ],
+  "choices": ["C1", "C2", "C3"],
+  "findings": ["C4"],
+  "recipe": {
+    "premise": "A paint shop opening, told by alternating busy shelves and single colours.",
+    "duration": 12,
+    "carry": [
+      {"choice": "C1", "rule": "Place three cuts within about a second, then hold.", "make": "Three stills, then one held picture.", "check": "Measured: three changes in the burst, none in the hold.", "free": "The subject."},
+      {"choice": "C2", "rule": "Follow a dense picture with a single flat colour.", "make": "One colour card after each dense picture.", "check": "Look: the card is one colour.", "free": "The colour."},
+      {"choice": "C3", "rule": "End on the same kind of picture as the opening.", "make": "Reuse the shelf framing for the last shot.", "check": "Look: first and last frames share a layout.", "free": "The framing."}
+    ],
+    "look": [
+      {"class": "dense pattern", "beats": ["Shelves"], "reference": "Saturated vertical bars, locked frame.", "ours": "Paint tins on shelves, locked frame.", "finish": "Even light, deep focus.", "role": "stills", "gap": "none"},
+      {"class": "flat card", "beats": ["One colour"], "reference": "One colour edge to edge.", "ours": "A painted wall filling the frame.", "finish": "Slight texture.", "role": "stills", "gap": "none"}
+    ],
+    "sound": [
+      {"layer": "voice", "reference": "Three caption lines.", "ours": "Three spoken lines.", "role": "none", "gap": "No voice route chosen."},
+      {"layer": "music", "reference": "A steady 440 Hz tone.", "ours": "A steady tone.", "role": "edit", "gap": "none"},
+      {"layer": "effects", "reference": "None heard in the measurements.", "ours": "None.", "role": "none", "gap": "none"}
+    ],
+    "toolbox": [
+      {"role": "stills", "use": "Shelves and walls", "route": "Local: drawn in code", "check": "Colours match the plan"},
+      {"role": "edit", "use": "Assemble", "route": "Local: ffmpeg", "check": "Cut times"}
+    ],
+    "build": [
+      {"step": "Plan the beats", "role": "plan", "makes": "Edit list", "check": "Beats fill the length"},
+      {"step": "Assemble", "role": "edit", "makes": "The film", "check": "Cut times within two frames"}
+    ]
+  },
+  "beat_sheet": [
+    {"start": 0, "end": 8, "beat": "Shelves", "action": "Show the shelves in a quick run"},
+    {"start": 8, "end": 12, "beat": "One colour", "action": "Hold on one painted wall"}
+  ],
+  "materials": [
+    {"beat": "all", "what": "Pictures of tins and walls", "count": 5, "role": "stills", "how": "Drawn in code"}
+  ],
+  "unknowns": ["Sound character: only levels and onsets were measured."],
+  "closer": [
+    {"start": 3.9, "end": 5.1, "src": "sheets/3.9-5.1-strip-001.jpg", "caption": "Every frame across the cuts at 4.0, 4.4 and 5.0 s."}
+  ],
+  "rechecks": []
+}
