@@ -1,5 +1,7 @@
 # shotnote
 
+**English** | [한국어](README.ko.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
+
 Turn any reference video into a directing guide.
 
 shotnote is an [Agent Skill](https://agentskills.io). Give your coding agent a video and it takes the video apart shot by shot, then hands back `study.mp4`: the same video, which stops or goes into slow motion at the shots that need it. Text over the picture (a heads-up display, or HUD) tells you in plain words what directing went into the shot, and under that what each technique is called and what the name means.
@@ -252,6 +254,17 @@ Setting `SHOTNOTE_FFMPEG` to a path does the same as `--ffmpeg`. To use your own
 ## Languages and fonts
 
 The guide comes in the language you ask for, or the one you write in, with English as the fallback. Every technique keeps its English term beside the local name, because that is the word tutorials and video models use: `로우 앵글(Low Angle: 카메라를 낮춰 올려다보는 구도)`. Prompt keywords are always English. The headings and labels in `glossary.md` and `prompts.md` are Korean for Korean, and English for every other language.
+
+### Output language
+
+This README is available in [한국어](README.ko.md), [日本語](README.ja.md) and [简体中文](README.zh-CN.md). The guide itself can be written in any language; the scripts take no language option. The language comes from your request:
+
+- **Choosing the language.** Your agent uses the language you name, otherwise the language you write in, otherwise English. To pick one, say so, for example "explain it in Japanese" or "make the guide in Simplified Chinese".
+- **What the agent writes.** It writes each shot's `explanation` and the `glossary` entries in that language, and records it in the `language` field of `annotations.json` as a BCP 47 tag (`en`, `ko`, `ja`, `zh-CN`). The default is `en`. To change the language of a finished guide, have the agent rewrite those texts and `language`, then validate, render and export again.
+- **What always stays English.** `tags` are standard English terms, and `prompt_keywords` are English in every language. On the HUD, `SHOT`, `FREEZE`, `SLOW` and `PROMPT` are always English.
+- **Term line.** In a non-English guide the agent gives every tag a `glossary` entry, with the local `name` and a short `meaning`. The HUD shows `name(English term: meaning)`, or `English term (meaning)` when there is no local name. The label in front of the term line follows the language: `TERMS` in English, `용어` in Korean, `用語` in Japanese, and `TERMS` in every other language, Chinese included.
+- **Documents.** `glossary.md` and `prompts.md` use Korean headings and labels when `language` is `ko`, and English ones for every other language. Technique names, definitions written in `glossary`, and the explanations are in the guide's language. When a non-English guide has no entry for a term, `glossary.md` falls back to the taxonomy's English definition and marks it as the English original. The shot list at the end of `prompts.md` is prompt text, so it is English in every language.
+- **Fonts.** shotnote picks a font from `language` and from the scripts in the text, as listed below. If no installed font can draw a character, the render names it and exits with status 1; render again with `--font` and a font that has it.
 
 shotnote tries these fonts in order and uses the first installed one that has every character in the text, or the one that lacks the fewest:
 
