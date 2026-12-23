@@ -21,32 +21,60 @@ from typing import Any, Callable
 from _common import (
     EXIT_INVALID,
     EXIT_USAGE,
+    EXPLANATION_MAX_COLUMNS,
+    PROMPT_MAX_CHARS,
+    TAG_MAX_CHARS,
+    TERM_LINE_COLUMNS,
+    TERM_MEANING_MAX_COLUMNS,
+    TERM_NAME_MAX_COLUMNS,
     ShotnoteError,
     Taxonomy,
     display_width,
+    glossary_fields,
     load_json,
     load_taxonomy,
     normalize_term,
 )
+from hud import TERM_SEPARATOR, resolve_terms
+from study import FREEZE_SECONDS_MAX, SLOW_FACTOR_MIN, STUDY_MODES, plan_study, reading_seconds
 
 SCHEMA_VERSION = 1
 SOURCE_MODES = ("standalone", "reav", "rea-video")
 
 TAGS_MIN, TAGS_MAX = 2, 3
-TAG_MAX_CHARS = 40
-EXPLANATION_MAX_COLUMNS = 200
 EXPLANATION_WRAP_COLUMNS = 110
-PROMPT_MAX_CHARS = 200
+DEFINITION_COLUMNS = 200
 TIME_TOLERANCE = 0.05  # seconds an annotation may drift from shots.json
 OVERLAP_TOLERANCE = 0.001
 DURATION_TOLERANCE = 0.002
+READ_SHARE = 0.85  # of its reading time a shot may be on screen for without a warning
 _FLOAT_ERROR = 1e-9  # 1.05 - 1.0 is a hair over 0.05; a difference of exactly one tolerance passes
-_PARTIAL_NAMES = 5  # how many undefined tags to name while the annotations are still being written
+_PARTIAL_NAMES = 5  # how many unexplained tags to name while the annotations are still being written
 
 _TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 \-/'.&+()]*")
 _LANGUAGE_RE = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*")
 _ANNOTATION_KEYS = {"schema_version", "language", "title", "shots", "glossary"}
-_ANNOTATION_SHOT_KEYS = {"shot_id", "start", "end", "tags", "explanation", "prompt_keywords"}
+_ANNOTATION_SHOT_KEYS = {
+    "shot_id", "start", "end", "tags", "explanation", "prompt_keywords",
+    "study_mode", "slow_factor", "freeze_duration", "freeze_at",
+}
+
+
+def _inside_shot(seconds: float, shot: dict[str, Any]) -> bool:
+    start, end = shot.get("start"), shot.get("end")
+    return not (_is_number(start) and _is_number(end)) or start <= seconds < end
+
+
+_STUDY_FIELDS = (  # field, the study_modes it goes with, whether a number is in range for the shot, what to write
+    ("slow_factor", ("slow",), lambda speed, shot: SLOW_FACTOR_MIN <= speed < 1,
+     f"a playback speed from {SLOW_FACTOR_MIN:g} up to but not including 1"),
+    ("freeze_duration", ("freeze", "slow"), lambda seconds, shot: 0 < seconds <= FREEZE_SECONDS_MAX,
+     f"seconds above 0 and up to {FREEZE_SECONDS_MAX:g}"),
+    ("freeze_at", ("freeze", "slow"), _inside_shot,
+     "a time inside the shot in seconds, from its start up to but not including its end"),
+)
+_GLOSSARY_KEYS = ("name", "meaning", "definition")
+_GLOSSARY_MAX_COLUMNS = {"name": TERM_NAME_MAX_COLUMNS, "meaning": TERM_MEANING_MAX_COLUMNS}
 _TITLE_CASE_MINOR = {"a", "an", "and", "at", "by", "for", "from", "in", "into", "of", "on", "or", "the", "to", "vs", "with"}
 
 # Scripts a language's text is expected to contain, for a cheap "wrong language" warning.
@@ -242,7 +270,7 @@ def validate_shots(doc: Any) -> tuple[list[str], list[str]]:
 def _check_tags(
     tags: Any, place: _Place, taxonomy: Taxonomy | None, defined: set[str], errors: list[str], warnings: list[str]
 ) -> None:
-    """defined: the _term_key of every glossary entry."""
+    """defined: the _term_key of every glossary entry that says what its term is."""
     if not isinstance(tags, list):
         errors.append(f"{place('.tags')}: expected an array of {TAGS_MIN} or {TAGS_MAX} strings, got {tags!r}")
         return
@@ -269,9 +297,22 @@ def _check_tags(
         seen.setdefault(key, tag)
         term = taxonomy.lookup(tag) if taxonomy is not None else None
         if taxonomy is not None and term is None and key not in defined:
-            warnings.append(f"{at}: {tag!r} is not in the taxonomy; add it to 'glossary' so glossary.md can define it")
+            warnings.append(
+                f"{at}: {tag!r} is not in the taxonomy; add it to 'glossary' with a 'meaning', "
+                "which the HUD and glossary.md show"
+            )
         if not _is_title_case(tag) and not (term and tag in (term.name, *term.aliases)):
             warnings.append(f"{at}: {tag!r} is not in Title Case" + (f"; write {term.name!r}" if term else ""))
+
+
+def _check_script(text: str, at: str, language: str, warnings: list[str]) -> None:
+    """Whether the text can be in the guide's language, going by its letters."""
+    base = language.split("-")[0].lower()
+    expected = _LANGUAGE_SCRIPTS.get(base)
+    if expected and not _has_script(text, expected):
+        warnings.append(f"{at}: language is {language!r} but the text has no {'/'.join(expected).title()} characters")
+    elif base == "en" and _has_script(text, _CJK_SCRIPTS):
+        warnings.append(f"{at}: language is 'en' but the text has CJK characters; set 'language' to match")
 
 
 def _check_explanation(text: Any, place: _Place, language: str, errors: list[str], warnings: list[str]) -> None:
@@ -285,12 +326,7 @@ def _check_explanation(text: Any, place: _Place, language: str, errors: list[str
         errors.append(f"{at}: {columns} display columns, the limit is {EXPLANATION_MAX_COLUMNS} (a CJK character counts as 2)")
     elif columns > EXPLANATION_WRAP_COLUMNS:
         warnings.append(f"{at}: {columns} display columns; over {EXPLANATION_WRAP_COLUMNS} the HUD can take a third line")
-    base = language.split("-")[0].lower()
-    expected = _LANGUAGE_SCRIPTS.get(base)
-    if expected and not _has_script(text, expected):
-        warnings.append(f"{at}: language is {language!r} but the text has no {'/'.join(expected).title()} characters")
-    elif base == "en" and _has_script(text, _CJK_SCRIPTS):
-        warnings.append(f"{at}: language is 'en' but the text has CJK characters; set 'language' to match")
+    _check_script(text, at, language, warnings)
 
 
 def _check_prompt(text: Any, place: _Place, errors: list[str]) -> None:
@@ -310,6 +346,81 @@ def _check_prompt(text: Any, place: _Place, errors: list[str]) -> None:
         errors.append(f"{at}: {len(text)} characters, the limit is {PROMPT_MAX_CHARS}")
 
 
+def _check_study(shot: dict[str, Any], place: _Place, errors: list[str]) -> None:
+    """The optional fields that say how study.mp4 treats the shot."""
+    mode = shot.get("study_mode")
+    known = "study_mode" not in shot or mode in STUDY_MODES
+    if not known:
+        errors.append(f"{place('.study_mode')}: expected one of {', '.join(STUDY_MODES)}, got {mode!r}")
+    for field, owners, in_range, expected in _STUDY_FIELDS:
+        if field not in shot:
+            continue
+        value = shot[field]
+        if known and mode not in owners:
+            wanted = " or ".join(f'"{owner}"' for owner in owners)
+            stated = f"study_mode is {mode!r}" if mode else "the shot has no study_mode"
+            errors.append(f'{place("." + field)}: only goes with "study_mode": {wanted}, but {stated}')
+        elif not _is_number(value) or not in_range(value, shot):
+            errors.append(f"{place('.' + field)}: expected {expected}, got {value!r}")
+
+
+def _check_reading_time(doc: dict[str, Any], taxonomy: Taxonomy | None, warnings: list[str]) -> None:
+    """Shots the study video takes off the screen before their text is read. `doc` has no errors."""
+    needed = reading_seconds(doc, taxonomy)
+    steps = plan_study(doc["shots"], taxonomy, read_seconds=needed)
+    for index, shot in enumerate(doc["shots"]):
+        shot_id = shot["shot_id"]
+        step = steps[shot_id]
+        if step.mode == "normal":
+            field, remedy = ".study_mode", "use 'freeze' or 'slow' (the hold is then sized by itself)"
+        elif "freeze_duration" in shot:
+            field = ".freeze_duration"
+            remedy = "leave freeze_duration out (the hold is then sized by itself) or raise it"
+        else:
+            continue
+        shown = step.shown_seconds(shot["end"] - shot["start"])
+        if round(shown, 3) < round(READ_SHARE * needed[shot_id], 3):
+            warnings.append(
+                f"{shot_field(index, shot_id, field)}: on screen for {shown:.1f} s in the study video, but its text "
+                f"takes about {needed[shot_id]:.1f} s to read; {remedy}, or shorten the text"
+            )
+
+
+def _check_glossary_text(
+    key: str, text: str, at: str, language: str, errors: list[str], warnings: list[str]
+) -> None:
+    if not text.strip():
+        errors.append(f"{at}: expected one line of text, got {text!r}; leave it out when there is nothing to say")
+        return
+    _check_one_line(text, at, errors)
+    columns = display_width(text.strip())
+    limit = _GLOSSARY_MAX_COLUMNS.get(key)
+    if limit is not None and columns > limit:
+        errors.append(f"{at}: {columns} display columns, the limit is {limit} (a CJK character counts as 2)")
+    elif key == "definition" and columns > DEFINITION_COLUMNS:
+        warnings.append(f"{at}: {columns} display columns; keep a definition to {DEFINITION_COLUMNS}")
+    if key != "name":  # a language may well call a term by its English name
+        _check_script(text, at, language, warnings)
+
+
+def _check_glossary_entry(value: Any, at: str, language: str, errors: list[str], warnings: list[str]) -> None:
+    if isinstance(value, str):
+        _check_glossary_text("definition", value, at, language, errors, warnings)
+        return
+    if not isinstance(value, dict):
+        errors.append(f"{at}: expected an object with {', '.join(_GLOSSARY_KEYS)}, or a one-line definition, got {value!r}")
+        return
+    for key, text in value.items():
+        if key not in _GLOSSARY_KEYS:
+            errors.append(f"{at}.{key}: unknown field; an entry has only {', '.join(_GLOSSARY_KEYS)}")
+        elif not isinstance(text, str):
+            errors.append(f"{at}.{key}: expected one line of text, got {text!r}")
+        else:
+            _check_glossary_text(key, text, f"{at}.{key}", language, errors, warnings)
+    if not value.keys() & {"meaning", "definition"}:
+        errors.append(f"{at}: needs a 'meaning' or a 'definition'")
+
+
 def validate_annotations(
     doc: Any,
     shots_doc: Any = None,
@@ -320,7 +431,8 @@ def validate_annotations(
     """Validate an annotations.json document. Returns (errors, warnings).
 
     shots_doc: a shots.json document the annotations must line up with (assumed already valid).
-    taxonomy:  when given, tags it does not list are reported as warnings.
+    taxonomy:  the one the guide is rendered with. It tells which tags are standard, which names
+               mean the same term, and what an English guide says about a term without an entry.
     allow_partial: the annotations are still being written, or skip shots on purpose.
     """
     errors: list[str] = []
@@ -348,11 +460,16 @@ def validate_annotations(
     if isinstance(shots_doc, dict):
         reference = {s["shot_id"]: s for s in shots_doc.get("shots", []) if isinstance(s, dict) and "shot_id" in s}
 
-    glossary = doc.get("glossary")
-    defined = {_term_key(term, taxonomy) for term in glossary} if isinstance(glossary, dict) else set()
+    given = doc.get("glossary")
+    glossary: dict[str, Any] = given if isinstance(given, dict) else {}
+    defined = set()
+    for term, value in glossary.items():
+        fields = glossary_fields(value)
+        if fields["meaning"] or fields["definition"]:
+            defined.add(_term_key(term, taxonomy))
 
     spans: list[_Span] = []
-    used_tags: dict[str, str] = {}
+    tagged: list[tuple[_Place, list[str]]] = []  # the usable tags of each shot
     seen_ids: set[int] = set()
     for index, shot in enumerate(shots):
         if not isinstance(shot, dict):
@@ -387,11 +504,10 @@ def validate_annotations(
 
         _check_tags(shot.get("tags"), place, taxonomy, defined, errors, warnings)
         if isinstance(shot.get("tags"), list):
-            for tag in shot["tags"]:
-                if isinstance(tag, str) and _TAG_RE.fullmatch(tag):
-                    used_tags.setdefault(_term_key(tag, taxonomy), tag)
+            tagged.append((place, [tag for tag in shot["tags"] if isinstance(tag, str) and _TAG_RE.fullmatch(tag)]))
         _check_explanation(shot.get("explanation"), place, language, errors, warnings)
         _check_prompt(shot.get("prompt_keywords"), place, errors)
+        _check_study(shot, place, errors)
 
     _check_overlaps(spans, errors)
 
@@ -401,25 +517,40 @@ def validate_annotations(
             listed = ", ".join(map(str, missing[:12])) + (" …" if len(missing) > 12 else "")
             errors.append(f"shots: no annotation for shot(s) {listed}; annotate every shot or pass --allow-partial")
 
-    if glossary is not None and not isinstance(glossary, dict):
-        errors.append(f"glossary: expected an object mapping tag to definition, got {type(glossary).__name__}")
+    if given is not None and not isinstance(given, dict):
+        errors.append(f"glossary: expected an object mapping tag to definition, got {type(given).__name__}")
         return errors, warnings
-    for term, definition in (glossary or {}).items():
+    used = {_term_key(tag, taxonomy) for _, tags in tagged for tag in tags}
+    for term, value in glossary.items():
         at = f"glossary[{term!r}]"
-        if not isinstance(definition, str) or not definition.strip():
-            errors.append(f"{at}: expected a one-line definition, got {definition!r}")
-        else:
-            _check_one_line(definition, at, errors)
-        if _term_key(term, taxonomy) not in used_tags:
+        _check_glossary_entry(value, at, language, errors, warnings)
+        if _term_key(term, taxonomy) not in used:
             warnings.append(f"{at}: no shot uses this tag")
-    undefined = [tag for key, tag in used_tags.items() if key not in defined]
-    if undefined and language.split("-")[0].lower() != "en":
-        if allow_partial:
-            more = len(undefined) - _PARTIAL_NAMES
-            names = ", ".join(undefined[:_PARTIAL_NAMES]) + (f" … and {more} more" if more > 0 else "")
-            warnings.append(f"glossary: {len(undefined)} tag(s) have no {language!r} definition yet: {names}")
-        else:
-            warnings.append(f"glossary: no {language!r} definition for {', '.join(undefined)}")
+
+    terms = resolve_terms(
+        {"language": language, "glossary": glossary, "shots": [{"tags": tags} for _, tags in tagged]}, taxonomy
+    )
+    for place, tags in tagged:
+        columns = display_width(TERM_SEPARATOR.join(terms[tag].text for tag in tags))
+        if columns > TERM_LINE_COLUMNS:
+            warnings.append(
+                f"{place('.tags')}: the term line is {columns} display columns; over {TERM_LINE_COLUMNS} the HUD "
+                "shrinks it and may leave out the last term, so give a term a shorter 'meaning' in 'glossary'"
+                + (" or drop the third tag" if len(tags) > 2 else "")
+            )
+
+    bare = [tag for tag, term in terms.items() if not term.meaning]
+    if bare and allow_partial:
+        more = len(bare) - _PARTIAL_NAMES
+        names = ", ".join(bare[:_PARTIAL_NAMES]) + (f" … and {more} more" if more > 0 else "")
+        warnings.append(f"glossary: {len(bare)} tag(s) have no {language!r} meaning yet: {names}")
+    elif bare:
+        warnings.append(
+            f"glossary: no {language!r} meaning for {', '.join(bare)}; "
+            "give each tag its own 'meaning', or the HUD shows its name alone"
+        )
+    if not errors:
+        _check_reading_time(doc, taxonomy, warnings)
     return errors, warnings
 
 

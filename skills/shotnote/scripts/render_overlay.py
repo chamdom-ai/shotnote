@@ -5,8 +5,18 @@
 
 Modes:
   overlay  the video at its original speed with the HUD on top (default)
-  study    the same, but every fast shot is held on its middle frame, the one saved as its
-           keyframe, long enough to read the HUD
+  study    the same, but made to be read: a shot can be held on one frame or played in slow
+           motion, with a badge that says so. Holds last until the text can be read; a slowed
+           shot that is over sooner is held as well
+
+In study mode the annotations decide for each shot (study_mode, slow_factor,
+freeze_duration). A hold shows the frame at the shot's freeze_at, a time in the source
+video, or else the middle frame, the one saved as the keyframe. --study-auto decides for
+shots without a study_mode that are shorter than --fast-threshold:
+  motion   slow motion if a tag names a camera movement, a hold otherwise (default)
+  freeze   always a hold
+  slow     always slow motion
+  off      neither
 
 Renderers:
   ass       an ASS subtitle file drawn by libass (needs an ffmpeg built with libass)
@@ -22,6 +32,7 @@ Exit status: 0 done; 1 the annotations are invalid, or some characters could not
 from __future__ import annotations
 
 import argparse
+import array
 import bisect
 import collections
 import contextlib
@@ -30,10 +41,13 @@ import functools
 import itertools
 import json
 import math
+import mmap
+import operator
 import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -41,7 +55,7 @@ import threading
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
-from typing import IO, Iterator, Sequence
+from typing import IO, Callable, Iterator, Mapping, Sequence
 
 import hud_ass
 import hud_png
@@ -61,12 +75,47 @@ from _common import (
     run,
 )
 from fonts import resolve_font
-from hud import HOLD_LABEL, PROMPT_LABEL, TAG_SEPARATOR, FontChoice, HudCard, HudStyle, build_cards, make_style
+from hud import (
+    FREEZE_BADGE,
+    Badge,
+    FontChoice,
+    HudCard,
+    HudStyle,
+    build_cards,
+    make_style,
+    shown_text,
+    slow_badge,
+)
+from study import (
+    AUTO_RULES,
+    DEFAULT_FREEZE_SECONDS,
+    DEFAULT_READ_SPEED,
+    DEFAULT_SLOW_FACTOR,
+    FREEZE_SECONDS_MAX,
+    MIN_READ_SECONDS,
+    SLOW_FACTOR_MIN,
+    SLOW_LADDER,
+    StudyStep,
+    plan_study,
+    reading_seconds,
+)
 from validate_annotations import shot_field, validate_annotations
 
+STUDY_OPTIONS = {  # option -> argument of plan_study or, the last one, of reading_seconds; they have the defaults
+    "--study-auto": "auto",
+    "--fast-threshold": "fast_threshold",
+    "--freeze-duration": "freeze_duration",
+    "--slow-factor": "slow_factor",
+    "--read-speed": "speed",
+}
 RENDERERS = ("auto", "ass", "coretext", "pillow")
 DEFAULT_CRF = 20
-AUDIO_CHUNK = 64  # samples; study mode cuts the sound at multiples of this (about 1.3 ms)
+SOUND_FADE = 0.005  # seconds over which the sound fades where a hold cuts it
+STRETCH_HOP = 0.02  # seconds; slowed sound is put together from overlapping pieces twice this long...
+STRETCH_REACH = 0.01  # ...each taken up to this far from its place, wherever it continues the last one best
+# Channels cancel out if their sum keeps less than this share of their energy; unrelated ones keep all of it.
+OPPOSITE_SHARE = 0.5
+OPPOSITE_WINDOW = 0.2  # seconds of sound to judge that by: for a moment, any stereo sound does it
 _OTHER_H264 = ("h264_videotoolbox", "h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libopenh264", "h264_v4l2m2m")
 _STANDARD_RATES = (24, 25, 30, 50, 60, 100, 120, 240)
 KEYFRAME_MARGIN = 0.001  # seconds; extract_shots.TIME_MARGIN
@@ -112,6 +161,12 @@ class Source:
     @property
     def matrix(self) -> str:
         return _SCALE_MATRICES[self.known_space]
+
+    @property
+    def input(self) -> list[str]:
+        """ffmpeg arguments that read the file with times that count from its first moment."""
+        # Which stream ffmpeg counts from depends on the container and on its version, so tell it.
+        return ["-copyts", "-itsoffset", f"{float(-self.start):.6f}", "-i", str(self.path)]
 
 
 def _slots(pts: Sequence[int], time_base: Fraction, rate: Fraction) -> list[int]:
@@ -297,8 +352,57 @@ class Span:
     card: HudCard
     first: int
     last: int
-    # Study mode: the frames, `last` style, that repeat the one after them, with the FREEZE badge.
-    hold: tuple[int, int] | None = None
+    badges: tuple[tuple[Badge, int, int], ...] = ()  # study mode: (what it says, first, last) of each
+
+
+@dataclass(frozen=True)
+class Slowdown:
+    """Where the frames of a slowed shot go: output frame `first + k` shows slot `start + floor(k * factor)`.
+
+    So slot n of the shot comes first at frame ceil(n / factor), or sooner if that is past the end:
+    the shot lasts only `extra` frames longer than it has slots.
+    """
+
+    factor: Fraction
+    start: int
+    first: int
+    extra: int
+
+    def frame(self, slot: int) -> int:
+        n = slot - self.start
+        return self.first + min(math.ceil(n / self.factor), n + self.extra)
+
+    @property
+    def expression(self) -> str:
+        """The same for ffmpeg, with the slot in PTS."""
+        n = f"(PTS-{self.start})"
+        return f"{self.first}+min(ceil({n}*{self.factor.denominator}/{self.factor.numerator}),{n}+{self.extra})"
+
+
+@dataclass(frozen=True)
+class Piece:
+    """Study mode: output frames `first` to `last` show slots `start` to `stop` of the source's own frame grid.
+
+    More frames than slots is slow motion. No slots at all is a hold on the frame at `start`.
+    """
+
+    start: int
+    stop: int
+    first: int
+    last: int
+    slowdown: Slowdown | None = None
+
+    @property
+    def held(self) -> bool:
+        return self.start == self.stop
+
+    @property
+    def slowed(self) -> bool:
+        return not self.held and self.last - self.first > self.stop - self.start
+
+    @property
+    def plain(self) -> bool:
+        return not self.held and not self.slowed
 
 
 @dataclass(frozen=True)
@@ -306,9 +410,8 @@ class Timeline:
     time_base: Fraction
     ticks: Sequence[int]  # timestamp of every output frame, in time_base units
     spans: Sequence[Span]
-    # Study mode: (slot of the held frame on the source's grid, frames added by it and every hold before it)
-    holds: Sequence[tuple[int, int]] = ()
-    lead: int = 0  # study mode: frames before the first source frame, when the video starts late
+    # Study mode: the whole output in order. The first piece starts before slot 0 when the video starts late.
+    pieces: Sequence[Piece] = ()
     # Overlay mode: how long the last frame stays, when an encoder could not tell from the frame rate.
     last_length: int | None = None
 
@@ -335,10 +438,13 @@ def _shot_frames(source: Source, cards: Sequence[HudCard]) -> list[tuple[HudCard
     return [(card, first, min(last, after)) for (card, first, last), after in zip(shots, following)]
 
 
-def _middle_frame(source: Source, card: HudCard, first: int, last: int) -> int:
-    """The frame extract_shots.py saves as the shot's keyframe: the explanation describes that one."""
-    middle = bisect.bisect_left(source.pts, ((card.start + card.end) / 2 - KEYFRAME_MARGIN) / source.time_base)
-    return min(max(middle, first), last - 1)
+def _held_frame(source: Source, card: HudCard, first: int, last: int, at: float | None) -> int:
+    """The frame of a shot that is on screen `at` a time, or its middle one, which extract_shots.py saves as the keyframe."""
+    if at is None:
+        frame = bisect.bisect_left(source.pts, ((card.start + card.end) / 2 - KEYFRAME_MARGIN) / source.time_base)
+    else:
+        frame = bisect.bisect_right(source.pts, (at + KEYFRAME_MARGIN) / source.time_base) - 1
+    return min(max(frame, first), last - 1)
 
 
 def overlay_timeline(source: Source, cards: Sequence[HudCard]) -> Timeline:
@@ -349,26 +455,62 @@ def overlay_timeline(source: Source, cards: Sequence[HudCard]) -> Timeline:
     return Timeline(source.time_base, source.pts, spans, last_length=last_length)
 
 
-def study_timeline(source: Source, cards: Sequence[HudCard], threshold: float, duration: float) -> Timeline:
+def study_timeline(source: Source, cards: Sequence[HudCard], steps: Mapping[int, StudyStep]) -> Timeline:
     rate = source.rate
     per_tick = source.time_base * rate
     slots = range(len(source.pts)) if source.constant_rate else _slots(source.pts, source.time_base, rate)
     finish = max(slots[-1] + 1, math.floor((source.end - source.pts[0]) * per_tick + Fraction(1, 2)))
     lead = max(0, math.floor(source.pts[0] * per_tick))
-    spans, holds, added = [], [], 0
+    spans: list[Span] = []
+    pieces: list[Piece] = []
+    slot, frame = -lead, 0  # how far the source and the output have come
+    held, held_frames = Fraction(0), 0
+
+    def go(stop: int, last: int, slowdown: Slowdown | None = None) -> tuple[int, int]:
+        """Go on to slot `stop`, which comes at output frame `last`. Returns the frames from here to there."""
+        nonlocal slot, frame
+        piece = Piece(slot, stop, frame, last, slowdown)
+        slot, frame = stop, last
+        if pieces and pieces[-1].plain and piece.plain:
+            pieces[-1] = dataclasses.replace(pieces[-1], stop=stop, last=last)
+        elif piece.first < piece.last:
+            pieces.append(piece)
+        return piece.first, piece.last
+
+    def play(stop: int) -> tuple[int, int]:
+        return go(stop, frame + stop - slot)
+
+    def hold(seconds: float) -> tuple[int, int]:
+        nonlocal held, held_frames
+        # Rounding the running total, not each hold, keeps the whole video exact to the frame.
+        held += Fraction(str(seconds))
+        before, held_frames = held_frames, math.floor(held * rate + Fraction(1, 2))
+        return go(slot, frame + held_frames - before)
+
     for card, first, last in _shot_frames(source, cards):
         if first >= last:
             continue
-        start, hold = lead + slots[first] + added, None
-        if card.duration < threshold - 1e-6:
-            middle = slots[_middle_frame(source, card, first, last)]
-            # Rounding the running total, not each hold, keeps the whole video exact to the frame.
-            total = math.floor((len(holds) + 1) * Fraction(str(duration)) * rate + Fraction(1, 2))
-            hold = (lead + middle + added, lead + middle + total)
-            added = total
-            holds.append((middle, added))
-        spans.append(Span(card, start, lead + (slots[last] if last < len(slots) else finish) + added, hold))
-    return Timeline(1 / rate, range(lead + finish + added), spans, holds, lead)
+        step = steps[card.number]
+        begin, end = slots[first], slots[last] if last < len(slots) else finish
+        still = slots[_held_frame(source, card, first, last, step.at)]
+        play(begin)
+        shown, badges = frame, []
+        if step.mode == "slow":
+            factor, badge = Fraction(str(step.factor)), slow_badge(step.factor)
+            slowdown = Slowdown(factor, begin, frame, round((end - begin) / factor) - (end - begin))
+            if step.hold:
+                badges.append((badge, *go(still, slowdown.frame(still), slowdown)))
+                pause = hold(step.hold)
+                badges.append((FREEZE_BADGE, *pause))
+                slowdown = dataclasses.replace(slowdown, first=slowdown.first + pause[1] - pause[0])
+            badges.append((badge, *go(end, slowdown.frame(end), slowdown)))
+        elif step.mode == "freeze":
+            play(still)
+            badges.append((FREEZE_BADGE, *hold(step.hold)))
+        play(end)
+        spans.append(Span(card, shown, frame, tuple(badge for badge in badges if badge[1] < badge[2])))
+    play(finish)
+    return Timeline(1 / rate, range(frame), spans, pieces)
 
 
 # --- ffmpeg filter graphs -----------------------------------------------------------------
@@ -400,16 +542,23 @@ def _picture_chain(source: Source) -> list[str]:
     return [*chain, "format=yuv420p"]
 
 
-def _hold_chain(source: Source, timeline: Timeline) -> list[str]:
-    """Freeze frames without buffering: move later frames back in time and let `fps` repeat the last one."""
-    steps = [(str(frame + 1), str(timeline.lead + added)) for frame, added in timeline.holds]
+def _study_chain(source: Source, timeline: Timeline) -> list[str]:
+    """Hold and slow frames without buffering: move them apart in time and let `fps` repeat each up to the next."""
+    steps = []
+    after_hold = False
+    for piece in timeline.pieces:
+        if not piece.held:
+            place = piece.slowdown.expression if piece.slowed else f"PTS+{piece.first - piece.start}"
+            # The held frame itself is already out, at the start of its hold.
+            steps.append((str(piece.start + after_hold), place))
+        after_hold = piece.held
     total = len(timeline.ticks)
     return [
         f"setpts=PTS-{source.pts[0]}",
         f"settb={1 / source.rate}",
         # The same rule as _slots.
         "setpts='if(eq(N,0),PTS,clip(PREV_OUTPTS+1,PTS,PTS+1))'",
-        f"setpts='PTS+{_lookup('PTS', steps, str(timeline.lead))}'",
+        f"setpts='{_lookup('PTS', steps, f'PTS-{timeline.pieces[0].start}')}'",
         f"fps={source.rate}:start_time=0",
         # A hold at the very end has no later frame to stretch towards.
         f"tpad=stop={total}:stop_mode=clone",
@@ -417,24 +566,189 @@ def _hold_chain(source: Source, timeline: Timeline) -> list[str]:
     ]
 
 
-def _hold_sound(source: Source, timeline: Timeline) -> str:
-    """Move the sound from each held frame on back by the length of the hold and fill the gaps with silence."""
-    rate, first = source.rate, source.pts[0] * source.time_base
-    shift = timeline.lead / rate - first
-    steps = [
-        (f"{float(first + frame / rate) - 1e-5:.6f}", f"{float(shift + added / rate):.9f}")
-        for frame, added in timeline.holds
-    ]
-    chain = (
-        f"asetnsamples=n={AUDIO_CHUNK}:p=0,"
-        f"asetpts='PTS+({_lookup('T', steps, f'{float(shift):.9f}')})/TB',"
-        "aresample=async=1:min_hard_comp=0.01:first_pts=0"
-    )
+# --- the sound of a study video -----------------------------------------------------------
+
+
+class Track:
+    """The samples of a 16-bit WAV file. Outside of them it is silent."""
+
+    def __init__(self, path: Path):
+        with open(path, "rb") as file:
+            self._data = mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ)
+        at = 12
+        while (tag := self._data[at : at + 4]) != b"data":
+            size = struct.unpack("<I", self._data[at + 4 : at + 8])[0]
+            if tag == b"fmt ":
+                self.channels, self.rate = struct.unpack("<HI", self._data[at + 10 : at + 16])
+            at += 8 + size
+        self._start = at + 8
+        self.length = (len(self._data) - self._start) // (2 * self.channels)
+
+    @property
+    def header(self) -> bytes:
+        """What a file of the same format starts with. It leaves the length open: that field ends at 4 GB."""
+        return self._data[: self._start - 4] + b"\xff" * 4
+
+    def silence(self, count: int) -> array.array:
+        return array.array("h", bytes(2 * self.channels * count))
+
+    def read(self, start: int, count: int) -> array.array:
+        """`count` samples of every channel, interleaved."""
+        begin, end = (min(max(at, 0), self.length) for at in (start, start + count))
+        samples = self.silence(min(max(-start, 0), count))
+        width = 2 * self.channels
+        samples.frombytes(self._data[self._start + begin * width : self._start + end * width])
+        samples.extend(self.silence(count - len(samples) // self.channels))
+        return samples
+
+    def close(self) -> None:
+        self._data.close()
+
+
+def _mix(samples: array.array, channels: int) -> list[int]:
+    """The channels added together."""
+    return samples.tolist() if channels == 1 else list(map(sum, zip(*[iter(samples)] * channels)))
+
+
+def _loudest_of_opposites(samples: array.array, channels: int) -> int | None:
+    """The loudest channel, if the channels cancel each other out when they are added together."""
+    parts = [samples[n :: 8 * channels].tolist() for n in range(channels)]  # every eighth sample will do
+    mix = list(map(sum, zip(*parts)))
+    loudness = [sum(map(operator.mul, part, part)) for part in parts]
+    if sum(map(operator.mul, mix, mix)) >= OPPOSITE_SHARE * sum(loudness):
+        return None
+    return loudness.index(max(loudness))
+
+
+def _best_match(pattern: Sequence[int], samples: Sequence[int], home: int, reach: int) -> tuple[int, float]:
+    """Where in `samples`, up to `reach` around `home`, something like `pattern` starts, and how alike it is (0 to 1).
+
+    Of places that are about as good, the one closer to home wins.
+    """
+    size = len(pattern)
+    energy = [0, *itertools.accumulate(map(operator.mul, samples, samples))]
+    own = math.sqrt(sum(map(operator.mul, pattern, pattern)))
+    best, found, likeness = 0.0, home, 0.0
+    for at in range(max(0, home - reach), min(len(samples) - size, home + reach) + 1):
+        product = sum(map(operator.mul, pattern, samples[at : at + size]))
+        if product > 0:
+            alike = product / own / math.sqrt(energy[at + size] - energy[at])
+            score = alike * (1 - 0.1 * abs(at - home) / max(1, reach))
+            if score > best:
+                best, found, likeness = score, at, alike
+    return found, likeness
+
+
+@functools.lru_cache(maxsize=64)
+def _crossfade(count: int, channels: int, likeness: float) -> tuple[list[float], list[float]]:
+    """Gains that lead from one sound to another at a steady loudness, which depends on how alike the two are."""
+    falling, rising = [], []
+    for n in range(count):
+        new = 0.5 - 0.5 * math.cos(math.pi * (n + 0.5) / count)
+        old = 1 - new
+        level = math.sqrt(old * old + new * new + 2 * likeness * old * new)
+        falling += [old / level] * channels
+        rising += [new / level] * channels
+    return falling, rising
+
+
+def _stretched(track: Track, start: int, taken: int, count: int) -> Iterator[array.array]:
+    """`taken` samples from `start` on, made to last `count` at the same pitch.
+
+    Pieces of the sound overlap, further apart than they were. Each is moved a little to where it
+    continues the one before it; the first and the last stay in place, so the result joins the
+    sound around it without a break. ffmpeg's atempo would not do: after a silence it is early by
+    40 ms at half speed and by 90 ms at a quarter, and its output is shorter than asked for.
+    """
+    parts = max(1, round(count / (STRETCH_HOP * track.rate)))
+    coarse = max(1, track.rate // 6000)
+    window = round(OPPOSITE_WINDOW * track.rate)
+
+    def thin(samples: list[int]) -> list[int]:
+        return list(map(sum, zip(*[iter(samples)] * coarse)))
+
+    position = start
+    for part in range(1, parts + 1):
+        size = part * count // parts - (part - 1) * count // parts
+        following = start + part * taken // parts - size
+        reach = round(STRETCH_REACH * track.rate) if part < parts else 0
+        loudest = _loudest_of_opposites(track.read(position - window // 2, window), track.channels)
+        old, around = track.read(position, size), track.read(following - reach, size + 2 * reach)
+        # All channels move together, to where their sum fits best, or else the loudest of them.
+        pattern, around = (
+            _mix(samples, track.channels) if loudest is None else samples[loudest :: track.channels].tolist()
+            for samples in (old, around)
+        )
+        place = reach
+        if reach:
+            place = coarse * _best_match(thin(pattern), thin(around), reach // coarse, reach // coarse)[0]
+        place, likeness = _best_match(pattern, around, place, min(coarse, reach))
+        following += place - reach
+        falling, rising = _crossfade(size, track.channels, round(likeness, 1))
+        mixed = map(operator.add, map(operator.mul, old, falling),
+                    map(operator.mul, track.read(following, size), rising))
+        yield array.array("h", [max(-32768, min(32767, int(value))) for value in mixed])
+        position = following + size
+
+
+def _faded(
+    blocks: Iterator[array.array], channels: int, count: int, fade: int, at_start: bool, at_end: bool
+) -> Iterator[array.array]:
+    """`count` samples in blocks, rising from silence at the start or falling to it at the end."""
+    fade, done = min(fade, count // 2), 0
+    for block in blocks:
+        size = len(block) // channels
+        near = set()
+        if at_start:
+            near.update(range(done, min(fade, done + size)))
+        if at_end:
+            near.update(range(max(done, count - fade), done + size))
+        for n in near:
+            gain = min((n + 0.5) / fade if at_start else 1, (count - n - 0.5) / fade if at_end else 1)
+            for index in range((n - done) * channels, (n - done + 1) * channels):
+                block[index] = int(block[index] * gain)
+        done += size
+        yield block
+
+
+def study_sound(source: Source, timeline: Timeline, ffmpeg: str, work: Path) -> Path:
+    """Write the sound that goes with the pieces of the timeline: as it was, slowed at its own pitch, or silent.
+
+    Every piece is placed by its own frame numbers, so nothing adds up over the length of a video.
+    """
+    decoded, result = work / "sound.wav", work / "study.wav"
+    # Fill gaps between packets, and start at the start of the file.
+    filters = "aresample=async=1:min_hard_comp=0.01:first_pts=0"
     if source.audio_end is not None:
         # Drop the padding some decoders leave after the last sample.
-        moved = [added for frame, added in timeline.holds if first + frame / rate < source.audio_end]
-        chain += f",atrim=end={float(source.audio_end + shift + (moved[-1] if moved else 0) / rate):.6f}"
-    return chain
+        filters += f",atrim=end={float(source.audio_end):.6f}"
+    run([ffmpeg, "-hide_banner", "-nostdin", "-y", "-loglevel", "error", *source.input, "-map", f"0:{source.audio_index}",
+         "-af", filters, "-c:a", "pcm_s16le", "-bitexact", "-map_metadata", "-1", "-f", "wav", str(decoded)])
+    with contextlib.closing(Track(decoded)) as track, open(result, "wb") as file:
+        opening = source.pts[0] * source.time_base  # when slot 0 shows
+        fade = round(SOUND_FADE * track.rate)
+        # Only slowed shots take any time worth mentioning.
+        progress = _Progress("slowed sound: ", sum(piece.last - piece.first for piece in timeline.pieces if piece.slowed))
+        slowed = 0  # samples so far
+        file.write(track.header)
+        for before, piece, after in zip((None, *timeline.pieces), timeline.pieces, (*timeline.pieces[1:], None)):
+            begin, end = (round(frame / source.rate * track.rate) for frame in (piece.first, piece.last))
+            start, stop = (round((opening + slot / source.rate) * track.rate) for slot in (piece.start, piece.stop))
+            count, step = end - begin, 1 << 16
+            if piece.held:
+                blocks = (track.silence(min(step, count - at)) for at in range(0, count, step))
+            elif piece.slowed:
+                blocks = _stretched(track, start, stop - start, count)
+            else:
+                blocks = (track.read(start + at, min(step, count - at)) for at in range(0, count, step))
+            rises, falls = before is not None and before.held, after is None or after.held
+            for block in blocks if piece.held else _faded(blocks, track.channels, count, fade, rises, falls):
+                file.write(block)
+                if piece.slowed:
+                    slowed += len(block) // track.channels
+                    progress(int(slowed / track.rate * source.rate))
+    decoded.unlink()
+    return result
 
 
 # --- the two ways to draw the HUD ---------------------------------------------------------
@@ -491,10 +805,13 @@ def _hdr_style(style: HudStyle, transfer: str) -> HudStyle:
     return dataclasses.replace(style, **colors)
 
 
-def ass_hud(timeline: Timeline, style: HudStyle, font: FontChoice, source: Source, ffmpeg: str, work: Path) -> Hud:
+def ass_hud(
+    timeline: Timeline, style: HudStyle, font: FontChoice, source: Source, ffmpeg: str, work: Path, *, show_prompt: bool
+) -> Hud:
     if source.transfer in (_PQ, _HLG):
         style = _hdr_style(style, source.transfer)
-    frames = {f for span in timeline.spans for f in (span.first, span.last, *(span.hold or ()))}
+    frames = {f for span in timeline.spans for f in (span.first, span.last)}
+    frames |= {f for span in timeline.spans for _, *ends in span.badges for f in ends}
     for stretch in (1, 10, 100, 1000):
         times = _centiseconds(timeline, frames, stretch)
         if times is not None:
@@ -503,16 +820,23 @@ def ass_hud(timeline: Timeline, style: HudStyle, font: FontChoice, source: Sourc
         raise hud_ass.CannotDraw("the frames are too close together for ASS timestamps")
 
     hud_ass.install_font(font, work)
-    text = "".join(_card_text(span.card) for span in timeline.spans)
-    missing = hud_ass.find_undrawable(ffmpeg, text, style, font, work)
+    text = "".join(
+        shown_text(span.card, badge, show_prompt=show_prompt)
+        for span in timeline.spans for badge in [badge for badge, _, _ in span.badges] or [None]
+    )
+    # The layout has to know about the ellipsis, but it is only missing where the text itself has one.
+    undrawable = hud_ass.find_undrawable(ffmpeg, text + hud_png.ELLIPSIS, style, font, work)
+    missing = "".join(char for char in undrawable if char in text)
     timings = [
         hud_ass.CardTiming(
-            span.card, times[span.first], times[span.last], span.hold and (times[span.hold[0]], times[span.hold[1]])
+            span.card, times[span.first], times[span.last],
+            tuple((badge, times[first], times[last]) for badge, first, last in span.badges),
         )
         for span in timeline.spans
     ]
     path = work / "hud.ass"
-    path.write_text(hud_ass.build_ass(timings, style, font, frozenset(missing)), encoding="utf-8")
+    document = hud_ass.build_ass(timings, style, font, show_prompt=show_prompt, undrawable=frozenset(undrawable))
+    path.write_text(document, encoding="utf-8")
     if timings:
         hud_ass.check_drawn(ffmpeg, path.name, (timings[0].start + timings[0].end) / 200, style, font, work)
     burn = hud_ass.ass_filter(path.name)
@@ -524,18 +848,28 @@ def ass_hud(timeline: Timeline, style: HudStyle, font: FontChoice, source: Sourc
     return Hud([], f"[base]{burn}[v]", missing, [path])
 
 
-def png_hud(timeline: Timeline, style: HudStyle, font: FontChoice, source: Source, backend: str, work: Path) -> Hud:
+def png_hud(
+    timeline: Timeline, style: HudStyle, font: FontChoice, source: Source, backend: str, work: Path, *, show_prompt: bool
+) -> Hud:
     """One input that shows each HUD image in turn, retimed to the frames where the HUD changes."""
     folder = work / "png"
-    held = [span.card.number for span in timeline.spans if span.hold]
-    images = hud_png.render_cards([s.card for s in timeline.spans], style, font, folder, backend=backend, hold_for=held)
+    said = {span.card.number: list(dict.fromkeys(badge for badge, _, _ in span.badges)) for span in timeline.spans}
+    drawn = []
+    # render_cards takes one badge per card, so shots that are both slowed and held go through it twice.
+    for turn in range(max(1, *map(len, said.values()))):
+        badges = {number: some[turn] for number, some in said.items() if turn < len(some)}
+        cards = [span.card for span in timeline.spans if turn == 0 or span.card.number in badges]
+        drawn.append(hud_png.render_cards(
+            cards, style, font, folder, backend=backend, badges=badges, show_prompt=show_prompt))
+    images = drawn[0]
 
     changes: list[tuple[int, Path]] = [(0, images["blank"])]
     for span in timeline.spans:
         card = images["cards"][span.card.number]
         changes.append((span.first, card))
-        if span.hold:
-            changes += [(span.hold[0], images["holds"][span.card.number]), (span.hold[1], card)]
+        for badge, first, last in span.badges:
+            turn = said[span.card.number].index(badge)
+            changes += [(first, drawn[turn]["badged"][span.card.number]), (last, card)]
         changes.append((span.last, images["blank"]))
     # Of several changes on one frame only the last is seen.
     changes = [change for change, after in itertools.zip_longest(changes, changes[1:]) if not after or after[0] != change[0]]
@@ -563,11 +897,8 @@ def png_hud(timeline: Timeline, style: HudStyle, font: FontChoice, source: Sourc
         "[base][hud]overlay=format=yuv420:eof_action=repeat[v]"
     )
     inputs = ["-f", "concat", "-safe", "0", "-threads", "1", "-i", "hud.ffconcat"]
-    return Hud(inputs, graph, images["missing"], sorted(folder.iterdir()))
-
-
-def _card_text(card: HudCard) -> str:
-    return "".join((card.shot_label, card.time_label, *card.tags, card.explanation, card.prompt_keywords))
+    missing = "".join(dict.fromkeys(char for turn in drawn for char in turn["missing"]))
+    return Hud(inputs, graph, missing, sorted(folder.iterdir()))
 
 
 # --- stopping and cleaning up -------------------------------------------------------------
@@ -589,15 +920,18 @@ def _stop(number: int, frame: object) -> None:
 
 @contextlib.contextmanager
 def _signals_held() -> Iterator[None]:
-    """Make signals wait until the block is done, where the system can."""
-    if not hasattr(signal, "pthread_sigmask"):
-        yield
-        return
-    before = signal.pthread_sigmask(signal.SIG_BLOCK, _STOP_SIGNALS)
+    """Make signals wait until the block is done. A program started in it, unlike with a signal mask, still gets its own."""
+    held: list[int] = []
+    numbers = [number for number in _STOP_SIGNALS if signal.getsignal(number) is _stop]
+    for number in numbers:
+        signal.signal(number, lambda received, frame: held.append(received))
     try:
         yield
     finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+        for number in numbers:
+            signal.signal(number, _stop)
+        if held:
+            raise Stopped(held[0])
 
 
 class Scratch:
@@ -657,10 +991,9 @@ def _scratch() -> Iterator[Scratch]:
             signal.signal(number, _stop)
         yield scratch
     finally:
-        with _signals_held():
-            scratch.clear()
-            for number in handlers:
-                signal.signal(number, signal.SIG_IGN)  # forgets a second signal that came meanwhile
+        for number in handlers:
+            signal.signal(number, signal.SIG_IGN)  # a second signal must not interrupt this
+        scratch.clear()
         for number, handler in handlers.items():
             signal.signal(number, handler)
 
@@ -730,6 +1063,19 @@ def _failure(code: int, problems: Sequence[str]) -> str:
     return "ffmpeg failed: " + ("\n  ".join(problems) or f"exit {code}")
 
 
+class _Progress:
+    """Prints a line at every quarter of a step."""
+
+    def __init__(self, label: str, frames: int):
+        self._label, self._frames, self._reported = label, frames, 0
+
+    def __call__(self, done: int) -> None:
+        quarter = done * 4 // self._frames
+        if self._reported < quarter < 4:
+            self._reported = quarter
+            print(f"  {self._label}{quarter * 25}% ({done} of {self._frames} frames)", flush=True)
+
+
 def _run_ffmpeg(command: list[str], work: Path, frames: int) -> str:
     """Run the render, reporting progress. Returns the characters libass could not draw."""
     # The first complaints name the cause, unless they are about a damaged source; then it is the last ones.
@@ -748,47 +1094,46 @@ def _run_ffmpeg(command: list[str], work: Path, frames: int) -> str:
             if entry and entry[1] in ("error", "fatal", "panic") and entry[2] not in (*first, *recent):
                 (first if len(first) < 4 else recent).append(entry[2])
 
+    process = None
     try:
-        process = subprocess.Popen(
-            command, cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", errors="replace",
-        )
-    except OSError as exc:
-        raise ShotnoteError(f"could not run {command[0]}: {exc}") from exc
-    with process:
-        reader = threading.Thread(target=read_log, args=(process.stderr,), daemon=True)
-        reader.start()
-        try:
-            reported = 0
-            for line in process.stdout:
-                key, _, value = line.strip().partition("=")
-                if key == "frame" and value.isdigit():
-                    quarter = int(value) * 4 // frames
-                    if reported < quarter < 4:
-                        reported = quarter
-                        print(f"  {quarter * 25}% ({value} of {frames} frames)", flush=True)
-            process.wait()
-        except BaseException:
-            process.kill()  # leaving the `with` block waits for it
-            reader.join(5)
-            raise
+        with _signals_held():  # until there is something for `finally` to end
+            try:
+                process = subprocess.Popen(
+                    command, cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, encoding="utf-8", errors="replace",
+                )
+            except OSError as exc:
+                raise ShotnoteError(f"could not run {command[0]}: {exc}") from exc
+            reader = threading.Thread(target=read_log, args=(process.stderr,), daemon=True)
+            reader.start()
+        progress = _Progress("", frames)
+        for line in process.stdout:
+            key, _, value = line.strip().partition("=")
+            if key == "frame" and value.isdigit():
+                progress(int(value))
+        process.wait()
         reader.join()
+    finally:
+        if process:
+            with process:  # closes the pipes and waits for the end
+                process.kill()  # does nothing to a process that has ended
+                reader.join(5)
     if process.returncode != 0:
         raise ShotnoteError(_failure(process.returncode, [*first, *recent]))
     return "".join(missing)
 
 
 def render(
-    source: Source, timeline: Timeline, hud: Hud, out: Path, ffmpeg: str, work: Path, *, study: bool, crf: int
+    source: Source, timeline: Timeline, hud: Hud, sound: Path | None, out: Path, ffmpeg: str, work: Path, *, crf: int
 ) -> str:
-    """Encode `out`. Returns the characters libass could not draw."""
-    picture = _picture_chain(source) + (_hold_chain(source, timeline) if study else [])
+    """Encode `out`, with `sound` in place of the source's own. Returns the characters libass could not draw."""
+    picture = _picture_chain(source) + (_study_chain(source, timeline) if timeline.pieces else [])
     graph = [f"[0:{source.video_index}]{','.join(picture)}[base]", hud.graph]
-    audio: list[str] = []
+    inputs, audio = [*source.input, *hud.inputs], []
     if source.audio_index is not None:
-        if study:
-            graph.append(f"[0:{source.audio_index}]{_hold_sound(source, timeline)}[a]")
-            audio = ["-map", "[a]", *_audio_encoder(ffmpeg, source.audio_bitrate)]
+        if sound:
+            audio = ["-map", str(inputs.count("-i")), *_audio_encoder(ffmpeg, source.audio_bitrate)]
+            inputs += ["-ignore_length", "1", "-i", str(sound)]
         elif source.audio_copy:
             audio = ["-map", f"0:{source.audio_index}", "-c:a", "copy"]
         else:
@@ -796,13 +1141,11 @@ def render(
     (work / "graph.txt").write_text(";\n".join(graph), encoding="utf-8")
     return _run_ffmpeg([
         ffmpeg, "-hide_banner", "-nostdin", "-y", "-nostats", "-loglevel", "level+info", "-progress", "pipe:1",
-        # Which stream ffmpeg counts from depends on the container and on its version, so tell it.
-        "-copyts", "-itsoffset", f"{float(-source.start):.6f}", "-i", str(source.path), *hud.inputs,
-        _graph_option(ffmpeg), "graph.txt",
+        *inputs, _graph_option(ffmpeg), "graph.txt",
         "-map", "[v]", *_video_encoder(ffmpeg, source, crf), "-pix_fmt", "yuv420p",
         *_timestamp_options(ffmpeg, timeline.time_base), *_last_frame_options(ffmpeg, timeline), *audio,
-        # Chapter marks would point at the wrong places once frames are held.
-        *(["-map_chapters", "-1"] if study else []),
+        # Chapter marks would point at the wrong places once shots last longer.
+        *(["-map_chapters", "-1"] if timeline.pieces else []),
         "-max_muxing_queue_size", "4096", "-movflags", "+faststart", "-f", "mp4", str(out),
     ], work, len(timeline.ticks))
 
@@ -879,18 +1222,36 @@ def _prepare_output(out: Path, video: Path) -> Path:
     return Path(os.path.abspath(out))
 
 
-def _seconds(text: str) -> float:
-    value = float(text)
-    if not (math.isfinite(value) and value >= 0):
-        raise argparse.ArgumentTypeError(f"expected a number of seconds, 0 or more, got {text}")
+def _number(text: str, expected: str, valid: Callable[[float], bool]) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not valid(value):
+        raise argparse.ArgumentTypeError(f"expected {expected}, got {text}")
     return value
+
+
+def _threshold(text: str) -> float:
+    return _number(text, "a number of seconds, 0 or more", lambda value: 0 <= value < math.inf)
+
+
+def _hold_seconds(text: str) -> float:
+    expected = f"a number of seconds above 0 and up to {FREEZE_SECONDS_MAX:g}"
+    return _number(text, expected, lambda value: 0 < value <= FREEZE_SECONDS_MAX)
+
+
+def _read_speed(text: str) -> float:
+    return _number(text, "a number of columns per second, 0 or more", lambda value: 0 <= value < math.inf)
+
+
+def _slow_factor(text: str) -> float:
+    expected = f"a playback speed from {SLOW_FACTOR_MIN:g} up to but not including 1 (0.5 is half speed)"
+    return _number(text, expected, lambda value: SLOW_FACTOR_MIN <= value < 1)
 
 
 def _crf(text: str) -> int:
-    value = int(text)
-    if not 0 <= value <= 51:
-        raise argparse.ArgumentTypeError(f"expected 0 (lossless) to 51 (worst), got {text}")
-    return value
+    return int(_number(text, "a whole number from 0 (lossless) to 51 (worst)", lambda value: value in range(52)))
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -905,15 +1266,32 @@ def _parser() -> argparse.ArgumentParser:
                         help="where to write the result (default: annotated.mp4 beside ANNOTATIONS, "
                              "study.mp4 in study mode)")
     parser.add_argument("--mode", choices=("overlay", "study"), default="overlay",
-                        help="overlay: original speed; study: fast shots are held on their middle frame so the HUD "
-                             "can be read (default: overlay)")
+                        help="overlay: original speed; study: shots are held or slowed so that the HUD can be read "
+                             "(default: overlay)")
     parser.add_argument("--renderer", choices=RENDERERS, default="auto", help="what draws the HUD (default: auto)")
     parser.add_argument("--font", metavar="NAME_OR_PATH",
                         help="an installed font family or a .ttf/.otf/.ttc file (default: a system Sans for the language)")
-    parser.add_argument("--freeze-threshold", type=_seconds, default=FAST_CUT_SECONDS, metavar="SECONDS",
-                        help=f"study mode: hold shots shorter than this (default: {FAST_CUT_SECONDS})")
-    parser.add_argument("--freeze-duration", type=_seconds, default=1.5, metavar="SECONDS",
-                        help="study mode: how long to hold them (default: 1.5)")
+    parser.add_argument("--taxonomy", metavar="MD",
+                        help="taxonomy file with terms and definitions (default: the bundled one)")
+    parser.add_argument("--show-prompt", action="store_true",
+                        help="add the prompt keywords as a last line of the HUD")
+    parser.add_argument("--study-auto", choices=AUTO_RULES,
+                        help="study mode: what to do with a fast shot whose annotations give no study_mode, see below "
+                             "(default: motion)")
+    parser.add_argument("--fast-threshold", type=_threshold, metavar="SECONDS",
+                        help=f"study mode: a shot shorter than this is fast (default: {FAST_CUT_SECONDS})")
+    parser.add_argument("--freeze-duration", type=_hold_seconds, metavar="SECONDS",
+                        help="study mode: the least a held shot is held when its annotations give no freeze_duration; "
+                             f"see --read-speed (default: {DEFAULT_FREEZE_SECONDS})")
+    parser.add_argument("--slow-factor", type=_slow_factor, metavar="FACTOR",
+                        help="study mode: the highest speed for a slowed shot whose annotations give no slow_factor; one "
+                             f"that would still last under {MIN_READ_SECONDS} s plays slower, down to {SLOW_LADDER[-1]} "
+                             f"(default: {DEFAULT_SLOW_FACTOR})")
+    parser.add_argument("--read-speed", type=_read_speed, metavar="COLUMNS",
+                        help="study mode: how much HUD text a viewer reads per second, in display columns: 30 are 15 "
+                             "Korean characters or 30 Latin letters. Held and slowed shots stay until their text can "
+                             "be read. 0 turns this off: holds last --freeze-duration, and slowed shots are not held "
+                             f"(default: {DEFAULT_READ_SPEED:g})")
     parser.add_argument("--ffmpeg", metavar="PATH", help="the ffmpeg to use (default: $SHOTNOTE_FFMPEG, then PATH)")
     parser.add_argument("--keep-hud", type=Path, metavar="DIR", help="save the .ass file or the HUD images here")
     parser.add_argument("--crf", type=_crf, default=DEFAULT_CRF, metavar="N",
@@ -927,7 +1305,8 @@ def _listed(characters: str) -> str:
 
 def _render_annotated(args: argparse.Namespace, scratch: Scratch) -> int:
     annotations = load_json(args.annotations)
-    errors, _ = validate_annotations(annotations, taxonomy=load_taxonomy())
+    taxonomy = load_taxonomy(args.taxonomy)
+    errors, _ = validate_annotations(annotations, taxonomy=taxonomy)
     if errors:
         for message in errors:
             print(f"error: {message}")
@@ -936,7 +1315,7 @@ def _render_annotated(args: argparse.Namespace, scratch: Scratch) -> int:
     renderer, ffmpeg = choose_renderer(args.renderer, args.ffmpeg)
     source = read_source(args.video, find_ffprobe(ffmpeg))
     out = _prepare_output(args.output or args.annotations.with_name(OUTPUT_NAMES[args.mode]), args.video)
-    cards = build_cards(annotations)
+    cards = build_cards(annotations, taxonomy)
     errors, warnings = _check_times(source, cards, annotations)
     for message in warnings:
         print(f"warning: {message}")
@@ -945,36 +1324,50 @@ def _render_annotated(args: argparse.Namespace, scratch: Scratch) -> int:
             print(f"error: {message}")
         return EXIT_INVALID
 
-    text = "".join(map(_card_text, cards)) + PROMPT_LABEL + HOLD_LABEL + TAG_SEPARATOR
+    text = "".join(shown_text(card, show_prompt=args.show_prompt) for card in cards)
     font = resolve_font(args.font, text, annotations.get("language", "en"))
     print(f"renderer: {renderer} ({ffmpeg})")
     print(f"font: {font.family} ({font.path}; {font.source})")
 
-    study = args.mode == "study"
-    timeline = (study_timeline(source, cards, args.freeze_threshold, args.freeze_duration) if study
-                else overlay_timeline(source, cards))
+    given = {name: value for name in STUDY_OPTIONS if (value := getattr(args, name[2:].replace("-", "_"))) is not None}
+    if args.mode == "study":
+        chosen = {STUDY_OPTIONS[name]: value for name, value in given.items()}
+        needed = reading_seconds(annotations, taxonomy, chosen.pop("speed", DEFAULT_READ_SPEED))
+        steps = plan_study(annotations["shots"], taxonomy, **chosen, read_seconds=needed)
+        timeline = study_timeline(source, cards, steps)
+    else:
+        if given:
+            print(f"warning: only --mode study uses {', '.join(given)}; this is an overlay video")
+        timeline = overlay_timeline(source, cards)
     last_length = timeline.last_length * timeline.time_base if timeline.last_length else 1 / source.rate
     seconds = float(timeline.ticks[-1] * timeline.time_base + last_length)
-    held = f", {len(timeline.holds)} of them held" if study else ""
+    if timeline.pieces:
+        kinds = collections.Counter(frozenset(badge.kind for badge, _, _ in span.badges) for span in timeline.spans)
+        held, slowed, both = (kinds[frozenset(some)] for some in (["freeze"], ["slow"], ["freeze", "slow"]))
+        print(f"study: {held} shot(s) held, {slowed + both} slowed{f' ({both} of them also held)' if both else ''}; "
+              f"{float(source.end * source.time_base):.2f} s becomes {seconds:.2f} s")
     size = f"{source.width}x{source.height}"
-    print(f"rendering {args.mode}: {len(timeline.spans)} shots{held}, {size}, {seconds:.1f} s", flush=True)
+    print(f"rendering {args.mode}: {len(timeline.spans)} shots, {size}, {seconds:.1f} s", flush=True)
 
     style = make_style(source.width, source.height)
     partial = scratch.partial(out)
+    sound = None
+    if timeline.pieces and source.audio_index is not None:
+        sound = study_sound(source, timeline, ffmpeg, scratch.folder())
 
     def draw(renderer: str, *, final: bool) -> str:
         """Render with one renderer. Returns the characters it could not draw; unless `final`, any ends the attempt."""
         work = scratch.folder()
         if renderer == "ass":
-            hud = ass_hud(timeline, style, font, source, ffmpeg, work)
+            hud = ass_hud(timeline, style, font, source, ffmpeg, work, show_prompt=args.show_prompt)
         else:
-            hud = png_hud(timeline, style, font, source, renderer, work)
+            hud = png_hud(timeline, style, font, source, renderer, work, show_prompt=args.show_prompt)
         if hud.missing and not final:
             return hud.missing
         if args.keep_hud:
             _save_hud(hud.keep, args.keep_hud)
             print(f"HUD files: {args.keep_hud}")
-        missing = render(source, timeline, hud, partial, ffmpeg, work, study=study, crf=args.crf)
+        missing = render(source, timeline, hud, sound, partial, ffmpeg, work, crf=args.crf)
         return "".join(dict.fromkeys(hud.missing + missing))
 
     others = hud_png.available_backends() if renderer == "ass" else []

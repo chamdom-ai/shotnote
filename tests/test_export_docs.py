@@ -11,11 +11,12 @@ import unittest
 from pathlib import Path
 
 import export_docs
-from _common import TAXONOMY_PATH, load_taxonomy
+import sample_annotations
+from _common import TAXONOMY_PATH, glossary_fields, load_taxonomy
 from export_docs import is_fast_cut
-from hud import build_cards
+from hud import build_cards, resolve_terms
 
-MINI = helpers.FIXTURES / "taxonomy_mini.md"
+MINI = helpers.FIXTURES / "taxonomy_mini.md"  # its Editing section has no `In short` column
 
 
 def shot(shot_id, start, end, tags, explanation="The viewer feels close.", prompt="close-up, 35mm"):
@@ -54,6 +55,25 @@ def headings(text):
 def rendered(markdown):
     """What inline Markdown shows once every backslash escape is resolved."""
     return re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", markdown)
+
+
+def anchors(text):
+    """The ids GitHub gives the headings, before it numbers repeated ones."""
+    return [
+        re.sub(r"[^\w\- ]", "", rendered(line).lstrip("#").strip().lower()).replace(" ", "-") for line in headings(text)
+    ]
+
+
+def entry_of(text, tag):
+    """The heading, meaning and definition glossary.md gives `tag`: from the block that lists the shots with that tag."""
+    for block in re.split(r"\n(?=#{2,4} )", rendered(text)):
+        heading = block.split("\n")[0].lstrip("# ")
+        others = re.search(r"(?m)^\*\*(?:Tagged in this video as|이 영상에서 쓴 이름):\*\* (.*)$", block)
+        tags = [re.sub(r"^.* \((.*)\)$", r"\1", heading), *(others.group(1).split(", ") if others else [])]
+        if tag in tags and re.search(r"(?m)^\*\*(Seen in |\d+개 샷 중 )", block):
+            texts = [re.search(r"(?m)^\*\*(?:%s):\*\* (.*)$" % label, block) for label in ("In short|뜻", "What it is|설명")]
+            return heading, *(found.group(1) if found else "" for found in texts)
+    raise AssertionError(f"no entry lists the shots tagged {tag}")
 
 
 def section(text, heading):
@@ -149,14 +169,14 @@ class GlossaryTest(ExportDocsTest):
     def test_localized_definition_replaces_the_taxonomy_text(self):
         korean = "카메라가 인물 쪽으로 다가가는 움직임. 순간에 빨려 드는 느낌을 준다."
         proc = self.export(document(
-            shot(1, 0, 2, ["Dolly-In", "Hard Cut"], "천천히 다가가(Dolly-In) 긴장을 쌓는다."),
-            language="ko", glossary={"push in": korean},
+            shot(1, 0, 2, ["Push-In", "Hard Cut"], "천천히 다가가(Push-In) 긴장을 쌓는다."),
+            language="ko", glossary={"dolly in": korean},
         ))
         text = self.read("glossary.md")
-        dolly = section(text, "### Dolly-In")
+        dolly = section(text, "### Push-In")
         self.assertIn(korean, dolly)
         self.assertNotIn("The camera rolls toward", dolly)
-        self.assertIn("Push-In, Track-In", dolly)
+        self.assertIn("Dolly-In, Track-In", dolly)
         self.assertIn("One shot is replaced by the next at once", section(text, "### Hard Cut"))
         self.assertIn("English definition used, no ko entry in 'glossary': Hard Cut", proc.stdout)
 
@@ -180,6 +200,140 @@ class GlossaryTest(ExportDocsTest):
         self.assertIn("No definition for: Whip Zoom.", proc.stdout)
 
 
+class WordingTest(ExportDocsTest):
+    """What a glossary entry says: a localized name, a few plain words, a definition, or any part of these."""
+
+    FULL = {"name": "로우 앵글", "meaning": "낮은 데서 올려다보는 구도", "definition": "인물이 크고 강해 보이는 구도."}
+
+    def low_angle(self, entry, language="ko", heading="### Low Angle"):
+        doc = document(shot(1, 0, 2, ["Low Angle", "Hard Cut"], "올려다본다."), language=language)
+        body = section(self.glossary({**doc, "glossary": {"Low Angle": entry} if entry else {}}), heading).split("\n\n")
+        self.assertRegex(body[-4], "다른 이름|Also called")
+        return body[:-4]
+
+    def test_full_entry_in_korean(self):
+        self.assertEqual(self.low_angle(self.FULL, heading="### 로우 앵글 (Low Angle)"), [
+            "**뜻:** 낮은 데서 올려다보는 구도",
+            "**설명:** 인물이 크고 강해 보이는 구도.",
+        ])
+
+    def test_partial_entries_in_korean_say_only_what_was_written(self):
+        for name, entry, expected in [
+            ("string", "올려다보는 구도.", ["**설명:** 올려다보는 구도."]),
+            ("only a definition", {"definition": "올려다보는 구도."}, ["**설명:** 올려다보는 구도."]),
+            ("only a meaning", {"meaning": "올려다보는 구도"}, ["**뜻:** 올려다보는 구도"]),
+            ("nothing", None, ["**설명(영어 원문):** The camera looks up at the subject, which makes it feel big and powerful."]),
+        ]:
+            with self.subTest(name):
+                self.assertEqual(self.low_angle(entry), expected)
+
+    def test_taxonomy_completes_an_english_guide(self):
+        short = "**In short:** camera looks up at the subject"
+        explanation = "**What it is:** The camera looks up at the subject, which makes it feel big and powerful."
+        for name, entry, expected in [
+            ("nothing", None, [short, explanation]),
+            ("string", "Seen from below.", [short, "**What it is:** Seen from below."]),
+            ("only a meaning", {"meaning": "seen from below"}, ["**In short:** seen from below", explanation]),
+            ("both", {"meaning": "from below", "definition": "Seen from below."},
+             ["**In short:** from below", "**What it is:** Seen from below."]),
+        ]:
+            with self.subTest(name):
+                self.assertEqual(self.low_angle(entry, "en"), expected)
+
+    def test_a_taxonomy_without_short_meanings_still_defines_the_term(self):
+        text = self.glossary(document(shot(1, 0, 2, ["Low Angle", "Hard Cut"])))
+        self.assertEqual(section(text, "### Hard Cut").split("\n\n")[:2], [
+            "**What it is:** One shot is replaced by the next at once, the plainest way to move on.",
+            "**Also called:** Straight Cut, Cut",
+        ])
+
+    def test_a_name_that_repeats_the_english_term_is_not_printed_twice(self):
+        self.assertEqual(self.low_angle({"name": "low angle", "meaning": "from below"}, "en")[0], "**In short:** from below")
+
+    def test_a_term_known_by_one_alias_only_is_headed_by_it(self):
+        named = {"Push-In": {"name": "푸시 인", "meaning": "밀고 들어가는 움직임"}}
+        for name, tag, glossary, heading, others in [
+            ("named", "Push-In", named, "### 푸시 인 (Push-In)", "Dolly-In, Track-In"),
+            ("without a name", "Push-In", {"Push-In": "밀고 들어간다."}, "### Push-In", "Dolly-In, Track-In"),
+            ("only the standard name is defined", "Push-In", {"Dolly-In": {"name": "달리 인", "meaning": "다가가는 움직임"}},
+             "### Push-In", "달리 인(Dolly-In), Track-In"),
+            ("the standard name", "Dolly-In", named, "### Dolly-In", "푸시 인(Push-In), Track-In"),
+        ]:
+            with self.subTest(name):
+                text = self.glossary(document(
+                    shot(1, 0, 2, [tag, "Hard Cut"], "다가간다."), shot(2, 2, 4, [tag, "Low Angle"], "다가간다."),
+                    language="ko", glossary=glossary,
+                ))
+                self.assertEqual(headings(text)[3:5], ["## 카메라 움직임(Camera Movement)", heading])
+                body = section(text, heading)
+                self.assertIn(f"**다른 이름:** {others}\n\n**2개 샷 중 2개에 등장:** 샷 1 (00:00.00), 샷 2 (00:02.00)", body)
+                self.assertEqual(split_markdown(body)[1], ["slow dolly-in, camera pushes forward"])
+                self.assertEqual(len(set(anchors(text))), len(anchors(text)))
+
+    def test_another_spelling_of_a_name_is_not_another_name(self):
+        text = self.glossary(document(shot(1, 0, 2, ["push in", "Hard Cut"])))
+        self.assertIn("**Also called:** Dolly-In, Track-In\n\n**Tagged in this video as:** push in\n", section(text, "### Push-In"))
+
+    def test_both_documents_name_a_tag_only_by_its_own_entry(self):
+        glossary = {"Push-In": {"name": "푸시 인", "meaning": "밀고 들어가는 움직임"}}
+        for tags, named in [
+            (["Push-In", "Track-In"], ["푸시 인(Push-In)", "Track-In"]),
+            (["Push-In", "Dolly-In"], ["푸시 인(Push-In)", "Dolly-In"]),
+        ]:
+            with self.subTest(tags=tags):
+                prompts = self.prompts(document(
+                    *(shot(i, i, i + 1, [tag, "Hard Cut"], "다가간다.") for i, tag in enumerate(tags, 1)),
+                    language="ko", glossary=glossary,
+                ))
+                self.assertEqual(re.findall(r"(?m)^\*\*태그:\*\* (.*) · Hard Cut$", prompts), named)
+                text = self.read("glossary.md")
+                self.assertIn("### Dolly-In\n\n**다른 이름:** 푸시 인(Push-In), Track-In\n", text)
+                self.assertEqual([h for h in headings(text) if h.startswith("#### ")], ["#### 푸시 인 (Push-In)", f"#### {tags[1]}"])
+
+    def test_unlisted_tag_is_named_and_defined_by_the_glossary_alone(self):
+        self.export(document(
+            shot(1, 0, 2, ["Coin Spin", "Hard Cut"], "동전이 돈다."), language="ko",
+            glossary={"Coin Spin": {"name": "동전 돌리기", "meaning": "동전이 도는 화면"}},
+        ))
+        self.assertEqual(section(self.read("glossary.md"), "### 동전 돌리기 (Coin Spin)").split("\n\n"), [
+            "**뜻:** 동전이 도는 화면", "**1개 샷 중 1개에 등장:** 샷 1 (00:00.00)",
+        ])
+
+    def test_tag_line_names_the_techniques(self):
+        glossary = {"Low Angle": self.FULL, "Dolly-In": {"name": "달리 인", "meaning": "다가가는 움직임"}, "Hard Cut": "바로 넘김."}
+        text = self.prompts(document(
+            shot(1, 0, 2, ["Low Angle", "Dolly-In", "Hard Cut"], "다가간다.", "low-angle dolly-in, 35mm"),
+            language="ko", glossary=glossary,
+        ))
+        self.assertIn("**태그:** 로우 앵글(Low Angle) · 달리 인(Dolly-In) · Hard Cut\n", text)
+        self.assertEqual(split_markdown(text)[1][0], "low-angle dolly-in, 35mm")
+        spanish = self.prompts(document(
+            shot(1, 0, 2, ["Low Angle", "Hard Cut"], "Se ve grande."),
+            language="es", glossary={"Low Angle": {"name": "Contrapicado", "meaning": "la cámara mira hacia arriba"}},
+        ))
+        self.assertIn("**Tags:** Contrapicado (Low Angle) · Hard Cut\n", spanish)
+
+    def test_terms_with_the_same_localized_name_keep_their_own_anchor(self):
+        same = {"name": "컷", "meaning": "화면"}
+        text = self.glossary(document(
+            shot(1, 0, 2, ["Hard Cut", "Close-Up"], "넘어간다."), shot(2, 2, 4, ["Static Shot", "Coin Spin"], "멈춘다."),
+            language="ko", glossary={"Hard Cut": same, "Close-Up": same, "Static Shot": same, "Coin Spin": same},
+        ))
+        ids = anchors(text)
+        self.assertIn("컷-hard-cut", ids)
+        self.assertEqual(len(set(ids)), len(ids))
+
+    def test_real_sample_keeps_every_text_of_its_glossary(self):
+        cuts = [{"shot_id": i, **cut} for i, cut in enumerate(helpers.sample_cuts(), 1)]
+        self.export(sample_annotations.build({"shots": cuts}, "ko"), taxonomy=TAXONOMY_PATH)
+        text = rendered(self.read("glossary.md"))
+        for tag, entry in sample_annotations.GLOSSARY_KO.items():
+            with self.subTest(tag):
+                self.assertIn(
+                    f"\n### {entry['name']} ({tag})\n\n**뜻:** {entry['meaning']}\n\n**설명:** {entry['definition']}\n", text
+                )
+
+
 class SharedTermTest(ExportDocsTest):
     """Several names of one taxonomy term (Dolly-In, also called Push-In and Track-In) in one video."""
 
@@ -200,10 +354,12 @@ class SharedTermTest(ExportDocsTest):
             "**Prompt keywords for Dolly-In, shared by the names below:**",
             "```text\nslow dolly-in, camera pushes forward\n```",
             "#### Push-In",
+            "**In short:** camera rolls toward the subject",
             "**What it is:** Moves closer.",
             "**Tagged in this video as:** push in",
             "**Seen in 2 of 3 shots:** 1 (00:00.00), 3 (00:04.00)",
             "#### Track-In",
+            "**In short:** camera rolls toward the subject",
             "**What it is:** Rolls on rails.",
             "**Seen in 1 of 3 shots:** 2 (00:02.00)",
         ])
@@ -215,10 +371,10 @@ class SharedTermTest(ExportDocsTest):
             "**Dolly-In 공통 프롬프트 키워드:**",
             "```text\nslow dolly-in, camera pushes forward\n```",
             "#### Push-In",
-            "**뜻:** 밀고 들어간다.",
+            "**설명:** 밀고 들어간다.",
             "**2개 샷 중 1개에 등장:** 샷 1 (00:00.00)",
             "#### Track-In",
-            "**뜻:** 레일로 다가간다.",
+            "**설명:** 레일로 다가간다.",
             "**2개 샷 중 1개에 등장:** 샷 2 (00:02.00)",
         ])
 
@@ -226,21 +382,54 @@ class SharedTermTest(ExportDocsTest):
         doc = {**self.tagged("Push-In", "Track-In", Push_In="밀고 들어간다."), "language": "ko"}
         proc = self.export(doc)
         text = self.read("glossary.md")
-        self.assertIn("**뜻:** 밀고 들어간다.", section(text, "#### Push-In"))
+        self.assertIn("**설명:** 밀고 들어간다.", section(text, "#### Push-In"))
         track = section(text, "#### Track-In")
-        self.assertIn("**뜻:** The camera rolls toward the subject, pulling the viewer into the moment.", track)
+        self.assertIn("**설명(영어 원문):** The camera rolls toward the subject, pulling the viewer into the moment.", track)
         self.assertNotIn("밀고 들어간다.", track)
         self.assertIn("no ko entry in 'glossary': Track-In, Hard Cut\n", proc.stdout)
+
+    def test_aliases_with_different_meanings_are_named_and_listed_apart(self):
+        doc = self.tagged(
+            "Push-In", "Track-In",
+            Push_In={"name": "푸시 인", "meaning": "밀고 들어가는 움직임"},
+            Track_In={"name": "트랙 인", "meaning": "레일로 다가가는 움직임", "definition": "레일 위를 달려 다가간다."},
+        )
+        self.assertEqual(self.dolly({**doc, "language": "ko"}), [
+            "**다른 이름:** 푸시 인(Push-In), 트랙 인(Track-In)",
+            "**Dolly-In 공통 프롬프트 키워드:**",
+            "```text\nslow dolly-in, camera pushes forward\n```",
+            "#### 푸시 인 (Push-In)",
+            "**뜻:** 밀고 들어가는 움직임",
+            "**2개 샷 중 1개에 등장:** 샷 1 (00:00.00)",
+            "#### 트랙 인 (Track-In)",
+            "**뜻:** 레일로 다가가는 움직임",
+            "**설명:** 레일 위를 달려 다가간다.",
+            "**2개 샷 중 1개에 등장:** 샷 2 (00:02.00)",
+        ])
+
+    def test_different_names_for_one_wording_are_all_kept(self):
+        doc = self.tagged(
+            "Push-In", "Track-In",
+            Push_In={"name": "푸시 인", "meaning": "다가가는 움직임"}, Track_In={"name": "트랙 인", "meaning": "다가가는 움직임"},
+        )
+        self.assertEqual(self.dolly({**doc, "language": "ko"})[:3], [
+            "**뜻:** 다가가는 움직임",
+            "**다른 이름:** 푸시 인(Push-In), 트랙 인(Track-In)",
+            "**이 영상에서 쓴 이름:** Push-In, Track-In",
+        ])
 
     def test_alias_and_canonical_name_both_used(self):
         apart = self.dolly(self.tagged("Push-In", "Dolly-In", Push_In="Moves closer.", Dolly_In="Rolls closer."))
         self.assertEqual(apart[3:], [
-            "#### Push-In", "**What it is:** Moves closer.", "**Seen in 1 of 2 shots:** 1 (00:00.00)",
-            "#### Dolly-In", "**What it is:** Rolls closer.", "**Seen in 1 of 2 shots:** 2 (00:02.00)",
+            "#### Push-In", "**In short:** camera rolls toward the subject",
+            "**What it is:** Moves closer.", "**Seen in 1 of 2 shots:** 1 (00:00.00)",
+            "#### Dolly-In", "**In short:** camera rolls toward the subject",
+            "**What it is:** Rolls closer.", "**Seen in 1 of 2 shots:** 2 (00:02.00)",
         ])
 
     def test_names_that_share_a_definition_stay_together(self):
         together = [
+            "**In short:** camera rolls toward the subject",
             "**What it is:** Rolls closer.",
             "**Also called:** Push-In, Track-In",
             "**Tagged in this video as:** Push-In",
@@ -250,22 +439,89 @@ class SharedTermTest(ExportDocsTest):
         ]
         for name, glossary in {
             "only the standard name is defined": {"Dolly_In": "Rolls closer."},
-            "only a name no shot uses is defined": {"Track_In": "Rolls closer."},
             "both say the same": {"Dolly_In": "Rolls closer.", "Push_In": "Rolls closer. "},
         }.items():
             with self.subTest(name):
                 self.assertEqual(self.dolly(self.tagged("Push-In", "Dolly-In", **glossary)), together)
 
-    def test_no_definition_is_dropped_and_no_shot_is_lost(self):
-        names = ["Dolly-In", "Push-In", "Track-In", "dolly in"]
-        subsets = [[n for i, n in enumerate(names) if bits >> i & 1] for bits in range(16)]
+    def test_a_text_is_lent_by_the_standard_name_only(self):
+        left = {"Pan Left": {"name": "팬 레프트", "meaning": "왼쪽으로 돌리는 움직임", "definition": "왼쪽을 보여 준다."}}
+        pan = {"Pan": {"name": "팬", "meaning": "제자리에서 돌리는 움직임", "definition": "제자리에서 돌린다."}}
+        pan_texts = ("제자리에서 돌리는 움직임", "제자리에서 돌린다.")
+        left_texts = ("왼쪽으로 돌리는 움직임", "왼쪽을 보여 준다.")
+        taxonomy = load_taxonomy()
+        for tags, glossary, texts in [
+            (["Pan Right"], left, [None]),
+            (["Pan"], left, [None]),
+            (["Pan Left", "Pan Right"], left, [left_texts, None]),
+            (["Pan Right"], {**left, **pan}, [pan_texts]),
+            (["Pan Left", "Pan Right"], {**left, **pan}, [left_texts, pan_texts]),
+            (["Pan Left", "Pan"], {**pan, "Pan Left": "왼쪽을 보여 준다."}, [(pan_texts[0], left_texts[1]), pan_texts]),
+            (["Pan Left"], {**pan, "Pan Left": {"meaning": left_texts[0]}}, [(left_texts[0], pan_texts[1])]),
+        ]:
+            for language in ("ko", "en"):
+                with self.subTest(tags=tags, defined=glossary, language=language):
+                    doc = {**self.tagged(*tags), "language": language, "glossary": glossary}
+                    self.export(doc, taxonomy=TAXONOMY_PATH)
+                    hud = resolve_terms(doc, taxonomy)
+                    text, prompts = self.read("glossary.md"), self.read("prompts.md")
+                    for tag, expected in zip(tags, texts):
+                        if not expected:
+                            term = taxonomy.lookup(tag)
+                            expected = (term.short, term.explanation) if language == "en" else ("", "")
+                        name = hud[tag].name
+                        self.assertEqual(hud[tag].meaning, expected[0])
+                        self.assertEqual(entry_of(text, tag), (f"{name} ({tag})" if name else tag, *expected))
+                        self.assertRegex(prompts, r"(?m):\*\* %s · " % re.escape(f"{name}({tag})" if name else tag))
+
+    def test_a_name_no_shot_uses_keeps_its_own_text(self):
+        doc = self.tagged("Track-In", "Track-In", Push_In={"name": "푸시 인", "meaning": "밀고 들어가는 움직임"})
+        for language, wording, others in [
+            ("ko", ["**설명(영어 원문):** The camera rolls toward the subject, pulling the viewer into the moment."],
+             ["**다른 이름:** Dolly-In, 푸시 인(Push-In)", "**2개 샷 중 2개에 등장:** 샷 1 (00:00.00), 샷 2 (00:02.00)",
+              "**프롬프트 키워드:**"]),
+            ("en", ["**In short:** camera rolls toward the subject",
+                    "**What it is:** The camera rolls toward the subject, pulling the viewer into the moment."],
+             ["**Also called:** Dolly-In, 푸시 인(Push-In)", "**Seen in 2 of 2 shots:** 1 (00:00.00), 2 (00:02.00)",
+              "**Prompt keywords:**"]),
+        ]:
+            with self.subTest(language):
+                text = self.glossary({**doc, "language": language})
+                self.assertEqual(section(text, "### Track-In").split("\n\n"), [
+                    *wording, *others, "```text\nslow dolly-in, camera pushes forward\n```",
+                    "#### 푸시 인 (Push-In)",
+                    ("**뜻:** " if language == "ko" else "**In short:** ") + "밀고 들어가는 움직임",
+                ])
+                self.assertEqual(len(set(anchors(text))), len(anchors(text)))
+
+    def test_nothing_written_is_dropped_and_no_shot_is_lost(self):
+        entries = {
+            "Dolly-In": {"name": "달리 인", "meaning": "meaning 0", "definition": "Definition 0."},
+            "Push-In": {"name": "푸시 인", "meaning": "meaning 1"},
+            "Track-In": "Definition 2.",
+            "dolly in": {"name": "달리인", "definition": "Definition 3."},
+        }
+        subsets = [[n for i, n in enumerate(entries) if bits >> i & 1] for bits in range(16)]
         for used in subsets[1:]:
             for defined in subsets:
                 with self.subTest(used=used, defined=defined):
-                    glossary = {name: f"Meaning {i}." for i, name in enumerate(defined)}
-                    body = "\n\n".join(self.dolly({**self.tagged(*used), "glossary": glossary}))
-                    for text in glossary.values():
-                        self.assertEqual(body.count(text), 1)
+                    glossary = {name: entries[name] for name in defined}
+                    doc = {**self.tagged(*used), "language": "es", "glossary": glossary}
+                    text = self.glossary(doc)
+                    body = text[text.index("## Camera Movement"):text.index("## Editing")]
+                    for entry in glossary.values():
+                        fields = dict(entry) if isinstance(entry, dict) else {"definition": entry}
+                        self.assertIn(fields.pop("name", ""), body)
+                        self.assertIn(fields.pop("meaning", ""), body)
+                        self.assertIn(fields.pop("definition", ""), body)
+                    hud = resolve_terms(doc, load_taxonomy(MINI))
+                    for tag in used:
+                        _, meaning, definition = entry_of(text, tag)
+                        self.assertEqual(meaning, hud[tag].meaning)
+                        lenders = [tag.lower().replace(" ", "-"), "dolly-in"]
+                        written = [[glossary_fields(glossary[name])["definition"] for name in glossary
+                                    if name.lower().replace(" ", "-") == lender] for lender in lenders]
+                        self.assertIn(definition, next(filter(any, written), [""]))
                     places = re.findall(r"^\*\*Seen in .*:\*\* (.*)$", body, re.M)
                     self.assertEqual(
                         sorted(place.split(" ")[0] for line in places for place in line.split(", ")),
@@ -330,7 +586,7 @@ class PromptsTest(ExportDocsTest):
     def test_no_fast_cut_advice_without_fast_cuts(self):
         text = self.prompts(document(shot(1, 0, 3, ["Hard Cut", "Close-Up"])))
         self.assertIn("**Fast cuts:** 0", text)
-        self.assertNotIn("A fast cut is", text)
+        self.assertNotRegex(text, "A fast cut is|study video")
 
     def test_shots_are_numbered_as_on_the_hud_when_some_are_skipped(self):
         doc = document(
@@ -367,7 +623,11 @@ class LanguageTest(ExportDocsTest):
         shot(1, 0, 2, ["Low Angle", "dolly in"], "주인공이 거대해 보인다.", "low-angle dolly-in, 35mm"),
         shot(2, 2, 2.4, ["Close-Up", "Whip Zoom"], "깜짝 놀라게 한다.", "close-up, sweat on skin"),
         language="ko", title="밤의 항구",
-        glossary={"Low Angle": "올려다보는 구도.", "Close-Up": "얼굴을 꽉 채운 샷.", "Dolly-In": "다가가는 움직임."},
+        glossary={
+            "Low Angle": {"name": "로우 앵글", "meaning": "올려다보는 구도", "definition": "인물이 커 보인다."},
+            "Close-Up": "얼굴을 꽉 채운 샷.",
+            "Dolly-In": {"name": "달리 인", "meaning": "다가가는 움직임"},
+        },
     )
 
     def both(self, doc, **fields):
@@ -389,19 +649,20 @@ class LanguageTest(ExportDocsTest):
         self.assertEqual(headings(glossary), [
             "# 용어집: 밤의 항구",
             "## 샷 사이즈(Shot Size)", "### Close-Up",
-            "## 구도(Composition)", "### Low Angle",
-            "## 카메라 움직임(Camera Movement)", "### Dolly-In",
+            "## 구도(Composition)", "### 로우 앵글 (Low Angle)",
+            "## 카메라 움직임(Camera Movement)", "### 달리 인 (Dolly-In)",
             "## 기타", "### Whip Zoom",
         ])
-        self.assertEqual(section(glossary, "### Dolly-In").split("\n\n"), [
-            "**뜻:** 다가가는 움직임.",
+        self.assertEqual(section(glossary, "### Close-Up").split("\n\n")[0], "**설명:** 얼굴을 꽉 채운 샷.")
+        self.assertEqual(section(glossary, "### 달리 인 (Dolly-In)").split("\n\n"), [
+            "**뜻:** 다가가는 움직임",
             "**다른 이름:** Push-In, Track-In",
             "**이 영상에서 쓴 이름:** dolly in",
             "**2개 샷 중 1개에 등장:** 샷 1 (00:00.00)",
             "**프롬프트 키워드:**",
             "```text\nslow dolly-in, camera pushes forward\n```",
         ])
-        self.assertIn("뜻풀이가 없습니다", section(glossary, "### Whip Zoom"))
+        self.assertIn("아직 설명이 없습니다", section(glossary, "### Whip Zoom"))
         self.assertEqual(headings(prompts), [
             "# 프롬프트 모음: 밤의 항구",
             "## 샷 1 · 00:00.00 – 00:02.00 · 2.00초",
@@ -437,18 +698,23 @@ class LanguageTest(ExportDocsTest):
 
     def test_documents_name_the_videos_that_exist(self):
         cases = [
-            ([], None, None),
-            (["annotated.mp4"], "in `annotated.mp4`", " `annotated.mp4` 화면"),
-            (["study.mp4"], "in `study.mp4`", " `study.mp4` 화면"),
-            (["annotated.mp4", "study.mp4"], "in `annotated.mp4` and `study.mp4`", " `annotated.mp4`와 `study.mp4` 화면"),
+            ([], [" positions in the original video, so"], [" 원본 영상의 재생 위치라서"]),
+            (["annotated.mp4"], [" positions in the original video and in `annotated.mp4`, so"],
+             [" 원본 영상과 `annotated.mp4`의 재생 위치라서"]),
+            (["study.mp4"], [" positions in the original video, so", " `study.mp4` runs longer", " there by its number"],
+             [" 원본 영상의 재생 위치라서", " `study.mp4`는 ", " 샷 번호로 찾으세요."]),
+            (["annotated.mp4", "study.mp4"],
+             [" positions in the original video and in `annotated.mp4`, so", " `study.mp4` runs longer", " there by its number"],
+             [" 원본 영상과 `annotated.mp4`의 재생 위치라서", " `study.mp4`는 ", " 샷 번호로 찾으세요."]),
         ]
         for present, english, korean in cases:
             self.have_videos(*present)
-            for doc, phrase in ((self.ENGLISH, english), (self.KOREAN, korean)):
+            for doc, phrases in ((self.ENGLISH, english), (self.KOREAN, korean)):
                 for text in self.both(doc):
                     with self.subTest(present=present, document=text.split("\n")[0]):
                         self.assertEqual(re.findall(r"\w+\.mp4", text), present)
-                        self.assertIn(phrase or "", text)
+                        for phrase in phrases:
+                            self.assertIn(phrase, text)
                         self.assertNotRegex(text, r"[{}]|  | \n")
 
     def test_videos_are_looked_up_beside_the_annotations(self):
@@ -482,16 +748,19 @@ class LanguageTest(ExportDocsTest):
     def test_other_languages_fall_back_to_the_english_frame(self):
         english = self.both(self.ENGLISH)
         japanese = self.both(self.ENGLISH, language="ja")
-        self.assertEqual(japanese, tuple(text.replace(" in:** en\n", " in:** ja\n") for text in english))
+        # The taxonomy's few words are for English guides only, and its sentence is marked as English.
+        self.assertIn("**In short:** ", english[0])
+        expected = (re.sub(r"\*\*In short:\*\* .*\n\n", "", text) for text in english)
+        expected = [re.sub(r"(?<=\*\*What it is)(?=:\*\* (Fills|The camera))", " (English original)", text) for text in expected]
+        self.assertEqual(japanese, tuple(text.replace(" in:** en\n", " in:** ja\n") for text in expected))
 
     def test_links_reach_a_heading(self):
         for doc in (self.ENGLISH, self.KOREAN):
             with self.subTest(language=doc["language"]):
                 prompts = self.both(doc)[1]
-                anchors = {h.lstrip("# ").lower().replace(" ", "-") for h in headings(prompts)}
                 targets = re.findall(r"\]\(#([^)]*)\)", prompts)
                 self.assertTrue(targets)
-                self.assertLessEqual(set(targets), anchors)
+                self.assertLessEqual(set(targets), set(anchors(prompts)))
 
 
 class HostileTextTest(ExportDocsTest):
@@ -513,6 +782,29 @@ class HostileTextTest(ExportDocsTest):
             with self.subTest(where):
                 self.assertEqual(rendered(line), self.TEXT)
                 live = re.sub(r"\\[!-/:-@\[-`{-~]", "", line)
+                self.assertNotRegex(live, r"[\\`*_\[\]<>|#~$]|&\w+;")
+
+    def test_names_and_meanings_render_as_written(self):
+        name, meaning = "*a* | [b](c) #_d_ <i>", "`x` ~y~ | $z$ &amp; {0}"
+        doc = document(
+            shot(1, 0, 2, ["Close-Up", "Push-In"]), shot(2, 2, 4, ["Track-In", "CU"]),
+            glossary={
+                "Close-Up": {"name": name, "meaning": meaning}, "CU": {"name": name, "meaning": "other"},
+                "Push-In": {"name": name, "meaning": meaning},
+            },
+        )
+        glossary, prompts = self.glossary(doc), self.read("prompts.md")
+        lines = {
+            "heading": (headings(glossary)[2], f"### {name} (Close-Up)"),
+            "subheading": (headings(glossary)[3], f"#### {name} (Close-Up)"),
+            "aliases": (re.search(r"(?m)^\*\*Also called:\*\* (.*)$", glossary).group(1), f"{name} (CU)"),
+            "meaning": (re.search(r"(?m)^\*\*In short:\*\* (.*)$", glossary).group(1), meaning),
+            "tags": (re.search(r"(?m)^\*\*Tags:\*\* (.*)$", prompts).group(1), f"{name} (Close-Up) · {name} (Push-In)"),
+        }
+        for where, (line, expected) in lines.items():
+            with self.subTest(where):
+                self.assertEqual(rendered(line), expected)
+                live = re.sub(r"\\[!-/:-@\[-`{-~]", "", line.lstrip("#"))
                 self.assertNotRegex(live, r"[\\`*_\[\]<>|#~$]|&\w+;")
 
     def test_backticks_in_prompts_do_not_close_the_fence(self):
@@ -602,13 +894,15 @@ class CommandTest(ExportDocsTest):
 PINNED_GLOSSARY = """\
 # Glossary: Night Harbor
 
-The filming and editing techniques this video uses, grouped by what they control. Shot numbers and timecodes match the HUD in `annotated.mp4`, so you can jump to a shot and see the technique at work.
+The filming and editing techniques this video uses, grouped by what they control. Timecodes are positions in the original video and in `annotated.mp4`, so you can jump straight to a shot.
 
 **Terms:** 4 · **Shots:** 2 · **Definitions in:** en
 
 ## Shot Size
 
 ### Close-Up
+
+**In short:** a face or object fills the frame
 
 **What it is:** Fills the frame with a face or object, so small emotions read clearly.
 
@@ -626,6 +920,8 @@ close-up, face fills frame
 
 ### Low Angle
 
+**In short:** camera looks up at the subject
+
 **What it is:** Seen from below.
 
 **Also called:** Worm's-Eye View
@@ -641,6 +937,8 @@ low-angle shot, looking up
 ## Camera Movement
 
 ### Dolly-In
+
+**In short:** camera rolls toward the subject
 
 **What it is:** The camera rolls toward the subject, pulling the viewer into the moment.
 
@@ -670,11 +968,11 @@ Tags outside the shotnote taxonomy, so they have no standard prompt keywords.
 PINNED_PROMPTS = """\
 # Prompt pack: Night Harbor
 
-One prompt per shot, in playback order, for rebuilding this video segment by segment with an AI video model. Shot numbers and timecodes match the HUD in `annotated.mp4`. The [whole sequence](#whole-sequence) is at the end as a single shot list.
+One prompt per shot, in playback order, for rebuilding this video segment by segment with an AI video model. Timecodes are positions in the original video and in `annotated.mp4`, so you can jump straight to a shot. The [whole sequence](#whole-sequence) is at the end as a single shot list.
 
 **Shots:** 2 · **Fast cuts:** 1 · **Explanations in:** en
 
-A fast cut is a shot shorter than 1.2 s. Video models usually make longer clips than that, so generate a longer one and trim it to the duration shown.
+A fast cut is a shot shorter than 1.2 s. Video models usually make longer clips than that, so generate a longer one and trim it to the duration shown. A study video holds or slows these shots so you can follow them.
 
 ## Shot 1 · 00:00.00 – 00:02.00 · 2.00s
 

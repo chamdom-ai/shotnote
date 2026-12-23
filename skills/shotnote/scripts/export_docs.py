@@ -16,12 +16,13 @@ Exit status: 0 written, 1 the annotations are invalid (nothing is written), 2 a 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import re
 import sys
 from dataclasses import dataclass, field
 from itertools import groupby
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, NamedTuple, Sequence
 
 from _common import (
     EXIT_INVALID,
@@ -32,11 +33,12 @@ from _common import (
     Taxonomy,
     Term,
     format_timecode,
+    glossary_fields,
     load_json,
     load_taxonomy,
     normalize_term,
 )
-from hud import HudCard, build_cards
+from hud import HudCard, HudTerm, build_cards
 from validate_annotations import validate_annotations
 
 GLOSSARY_NAME = "glossary.md"
@@ -47,18 +49,22 @@ PROMPTS_NAME = "prompts.md"
 class Labels:
     """The fixed wording of both documents in one language: Markdown templates for str.format.
 
-    Technique terms, tags, aliases and prompt text are not here: they are English in every language.
+    Technique terms and prompt text are not here: they are English in every language, and what the
+    guide's language calls a term comes from annotations.json.
     """
 
-    video_joiner: str
+    timecode_note: str  # the {video_note} of both intros; {annotated} is annotated_note once that video exists
+    annotated_note: str
+    study_note: str  # follows timecode_note when there is a study video, whose timeline is stretched
     glossary_title: str
     glossary_intro: str
-    glossary_video_note: str  # the {video_note} of the intro, left out when no video is rendered yet
     glossary_stats: str
     sections: dict[str, str]  # taxonomy section -> heading; a section not listed keeps its own name
     unlisted_heading: str  # the group for tags the taxonomy does not list
     unlisted_note: str
+    meaning: str
     definition: str
+    borrowed_definition: str  # the taxonomy's English text, in a guide written in another language
     no_definition: str
     aliases: str
     spellings: str
@@ -68,7 +74,6 @@ class Labels:
     shared_keywords: str  # for a term whose names are listed apart, printed once above them
     prompts_title: str
     prompts_intro: str  # its link target is the slug of sequence_title
-    prompts_video_note: str
     prompts_stats: str
     fast_cut_tip: str
     shot_heading: str
@@ -82,18 +87,18 @@ class Labels:
 # Keyed by base language tag. To add a language, add an entry; any other language gets "en".
 LABELS = {
     "en": Labels(
-        video_joiner=" and ",
+        timecode_note=" Timecodes are positions in the original video{annotated}, so you can jump straight to a shot.",
+        annotated_note=" and in {video}",
+        study_note=" {video} runs longer because it holds and slows shots, so find a shot there by its number on the HUD.",
         glossary_title="Glossary",
         glossary_intro="The filming and editing techniques this video uses, grouped by what they control.{video_note}",
-        glossary_video_note=(
-            " Shot numbers and timecodes match the HUD in {videos}, "
-            "so you can jump to a shot and see the technique at work."
-        ),
         glossary_stats="**Terms:** {terms} · **Shots:** {shots} · **Definitions in:** {language}",
         sections={},
         unlisted_heading="Other",
         unlisted_note="Tags outside the shotnote taxonomy, so they have no standard prompt keywords.",
+        meaning="**In short:** {text}",
         definition="**What it is:** {text}",
+        borrowed_definition="**What it is (English original):** {text}",
         no_definition=(
             "*No definition. The taxonomy does not list this tag "
             "and `annotations.json` has no `glossary` entry for it.*"
@@ -110,11 +115,11 @@ LABELS = {
             "with an AI video model.{video_note} "
             "The [whole sequence](#whole-sequence) is at the end as a single shot list."
         ),
-        prompts_video_note=" Shot numbers and timecodes match the HUD in {videos}.",
         prompts_stats="**Shots:** {shots} · **Fast cuts:** {fast_cuts} · **Explanations in:** {language}",
         fast_cut_tip=(
             "A fast cut is a shot shorter than {limit} s. Video models usually make longer "
-            "clips than that, so generate a longer one and trim it to the duration shown."
+            "clips than that, so generate a longer one and trim it to the duration shown. "
+            "A study video holds or slows these shots so you can follow them."
         ),
         shot_heading="Shot {number} · {start} – {end} · {duration}s",
         fast_cut_mark=" · Fast cut",
@@ -124,13 +129,11 @@ LABELS = {
         sequence_note="Every shot in order with its timecode and duration, for models that take a multi-shot prompt.",
     ),
     "ko": Labels(
-        video_joiner="와 ",
+        timecode_note=" 타임코드는 원본 영상{annotated}의 재생 위치라서, 그 시간으로 이동하면 해당 샷을 바로 볼 수 있습니다.",
+        annotated_note="과 {video}",
+        study_note=" {video}는 샷을 멈추거나 느리게 보여 주느라 더 길어서 시간이 맞지 않습니다. 화면에 표시된 샷 번호로 찾으세요.",
         glossary_title="용어집",
         glossary_intro="이 영상에 쓰인 촬영·편집 기법을 종류별로 모았습니다.{video_note}",
-        glossary_video_note=(
-            " 샷 번호와 타임코드는 {videos} 화면에 나오는 것과 같습니다. "
-            "해당 샷을 찾아보면서 기법이 실제로 어떻게 쓰였는지 확인해 보세요."
-        ),
         glossary_stats="**용어:** {terms}개 · **샷:** {shots}개",
         sections={
             "Shot Size": "샷 사이즈(Shot Size)",
@@ -145,9 +148,11 @@ LABELS = {
         },
         unlisted_heading="기타",
         unlisted_note="shotnote 표준 용어 목록에 없는 태그라서 권장 프롬프트 키워드가 없습니다.",
-        definition="**뜻:** {text}",
+        meaning="**뜻:** {text}",
+        definition="**설명:** {text}",
+        borrowed_definition="**설명(영어 원문):** {text}",
         no_definition=(
-            "*아직 뜻풀이가 없습니다. 표준 용어 목록에도, "
+            "*아직 설명이 없습니다. 표준 용어 목록에도, "
             "`annotations.json`의 `glossary`에도 없는 태그입니다.*"
         ),
         aliases="**다른 이름:** {names}",
@@ -161,11 +166,11 @@ LABELS = {
             "이 영상을 AI 영상 모델로 한 샷씩 다시 만들어 볼 수 있도록, 샷마다 쓸 프롬프트를 재생 순서대로 정리했습니다."
             "{video_note} 맨 끝의 [전체 샷 목록](#전체-샷-목록)에서는 모든 샷의 프롬프트를 한 번에 복사할 수 있습니다."
         ),
-        prompts_video_note=" 샷 번호와 타임코드는 {videos} 화면에 나오는 것과 같습니다.",
         prompts_stats="**샷:** {shots}개 · **빠른 컷:** {fast_cuts}개",
         fast_cut_tip=(
             "빠른 컷은 {limit}초보다 짧은 샷입니다. AI 영상 모델은 대개 이보다 긴 클립을 만듭니다. "
-            "길게 생성한 다음 샷 제목에 적힌 길이로 잘라 쓰세요."
+            "길게 생성한 다음 샷 제목에 적힌 길이로 잘라 쓰세요. "
+            "학습용 영상에서는 이런 샷을 잠시 멈추거나 느리게 보여 줍니다."
         ),
         shot_heading="샷 {number} · {start} – {end} · {duration}초",
         fast_cut_mark=" · 빠른 컷",
@@ -220,8 +225,12 @@ def _labels(annotations: dict[str, Any]) -> Labels:
     return LABELS.get(_base_language(annotations), LABELS["en"])
 
 
-def _video_note(template: str, videos: Sequence[str], labels: Labels) -> str:
-    return template.format(videos=labels.video_joiner.join(f"`{name}`" for name in videos)) if videos else ""
+def _video_note(videos: Sequence[str], labels: Labels) -> str:
+    """Where a shot is found: by timecode, except in the study video, which holds and slows shots."""
+    overlay, study = OUTPUT_NAMES["overlay"], OUTPUT_NAMES["study"]
+    annotated = labels.annotated_note.format(video=f"`{overlay}`") if overlay in videos else ""
+    note = labels.timecode_note.format(annotated=annotated)
+    return note + labels.study_note.format(video=f"`{study}`") if study in videos else note
 
 
 def _timecodes(card: HudCard) -> tuple[str, str]:
@@ -233,57 +242,89 @@ def is_fast_cut(card: HudCard) -> bool:
     return round(card.duration, 3) < FAST_CUT_SECONDS
 
 
+class Wording(NamedTuple):
+    """What annotations.json says a term is; either text may be empty."""
+
+    meaning: str
+    definition: str
+
+
 @dataclass
 class GlossaryEntry:
-    """One technique used in the video, or one of its names when they are defined differently."""
+    """One technique used in the video, or one of its names when they are worded differently."""
 
-    name: str
+    tag: str  # the English term
     term: Term | None  # None when the taxonomy does not list the tag
-    written: tuple[str, ...] = ()  # definitions from annotations.json
-    uses: list[tuple[str, HudCard]] = field(default_factory=list)  # (tag as written, shot) in playback order
-    parts: list[GlossaryEntry] = field(default_factory=list)  # the names to list apart, each with its own definition
+    name: str = ""  # what the guide's language calls it; empty when it goes by the English term
+    wordings: tuple[Wording, ...] = ()  # from annotations.json
+    aliases: list[str] = field(default_factory=list)
+    uses: list[tuple[HudTerm, HudCard]] = field(default_factory=list)  # (tag as on the HUD, shot) in playback order
+    parts: list[GlossaryEntry] = field(default_factory=list)  # the used names to list apart, each with its own wording
+    unused: list[GlossaryEntry] = field(default_factory=list)  # names no shot uses that have a text of their own
+
+    @property
+    def heading(self) -> str:
+        return _text(f"{self.name} ({self.tag})" if self.name else self.tag)
 
     @property
     def spellings(self) -> list[str]:
-        """The tags as written, where that differs from the name."""
-        return list(dict.fromkeys(tag for tag, _ in self.uses if tag != self.name))
-
-    @property
-    def definitions(self) -> list[str]:
-        """Markdown. The taxonomy is a Markdown file, so its text is used as written."""
-        if self.written:
-            return [_text(text) for text in self.written]
-        return [self.term.explanation] if self.term and self.term.explanation else []
+        """The tags as written, where that differs from the term."""
+        return list(dict.fromkeys(used.tag for used, _ in self.uses if used.tag != self.tag))
 
 
-def _split_by_definition(entry: GlossaryEntry, written: dict[str, tuple[str, ...]]) -> list[GlossaryEntry]:
-    """The names of one term, grouped by definition so that none of `written` is lost.
+def _local_name(key: str, fields: Sequence[dict[str, str]]) -> str:
+    """The `name` texts given for one tag, without one that only repeats the English term.
 
-    written: normalized name -> the definitions annotations.json gives under that name.
-    A definition of one used name is not lent to another ("Tilt Up" does not describe "Tilt Down").
-    A name without its own takes the standard name's, or else that of a name no shot uses.
+    key: the normalized tag. It takes two spellings of the tag in `glossary` to give two names.
     """
-    used = {normalize_term(tag) for tag, _ in entry.uses}
-    spare = [key for key in written if key not in used]
-    general = written.get(normalize_term(entry.name)) or (written[spare[0]] if spare else ())
+    names = dict.fromkeys(entry["name"] for entry in fields if entry["name"])
+    return " / ".join(name for name in names if not (name.isascii() and normalize_term(name) == key))
+
+
+def _completed(wordings: tuple[Wording, ...], meaning: str, definition: str) -> tuple[Wording, ...]:
+    """wordings with a meaning or a definition put in where none of them gives one."""
+    first, *others = wordings or (Wording("", ""),)
+    if not any(wording.meaning for wording in wordings):
+        first = first._replace(meaning=meaning)
+    if not any(wording.definition for wording in wordings):
+        first = first._replace(definition=definition)
+    return (first, *others) if any(first) else ()
+
+
+def _split_by_wording(
+    entry: GlossaryEntry, names: dict[str, str], wordings: dict[str, tuple[Wording, ...]]
+) -> tuple[list[GlossaryEntry], list[GlossaryEntry]]:
+    """The English names of one term, grouped by wording: those the shots use, then others with a text of their own.
+
+    names, wordings: what annotations.json gives under each English name, by normalized name.
+    A used name takes a text it lacks from the standard name, the rule hud.resolve_terms() has for
+    the meaning, and never from another name: "Tilt Up" does not describe "Tilt Down".
+    """
+    standard = wordings.get(normalize_term(entry.tag), ())
+    definition = next((wording.definition for wording in standard if wording.definition), "")
     listed = {normalize_term(name): name for name in (entry.term.name, *entry.term.aliases)} if entry.term else {}
-    groups: dict[tuple[str, ...], GlossaryEntry] = {}
-    for tag, card in entry.uses:
-        key = normalize_term(tag)
-        texts = written.get(key, general)
-        group = groups.setdefault(texts, GlossaryEntry(listed.get(key, tag), entry.term, texts))
-        group.uses.append((tag, card))
-    for key in spare:
-        groups.setdefault(written[key], GlossaryEntry(listed[key], entry.term, written[key]))
-    return list(groups.values())
+    groups: dict[tuple[Wording, ...], GlossaryEntry] = {}
+    for term, card in entry.uses:
+        key = normalize_term(term.tag)
+        own = _completed(wordings.get(key, standard), term.meaning, definition)
+        group = groups.setdefault(own, GlossaryEntry(listed.get(key, term.tag), entry.term, names.get(key, ""), own))
+        group.uses.append((term, card))
+
+    used = {normalize_term(term.tag) for term, _ in entry.uses}
+    shown = {text for group in groups for wording in group for text in wording} | {""}
+    unused: dict[tuple[Wording, ...], GlossaryEntry] = {}
+    for key, own in wordings.items():
+        if key not in used and not shown.issuperset(text for wording in own for text in wording):
+            unused.setdefault(own, GlossaryEntry(listed[key], entry.term, names[key], own))
+    return list(groups.values()), list(unused.values())
 
 
 def collect_entries(
-    cards: Sequence[HudCard], glossary: dict[str, str], taxonomy: Taxonomy
+    cards: Sequence[HudCard], glossary: dict[str, Any], taxonomy: Taxonomy
 ) -> tuple[list[GlossaryEntry], list[str]]:
     """The terms the shots are tagged with, in taxonomy order, then unlisted tags by first use.
 
-    Also returns the `glossary` names whose term no shot is tagged with.
+    Also returns the `glossary` keys whose term no shot is tagged with.
     """
 
     def key_of(name: str) -> str:
@@ -292,28 +333,41 @@ def collect_entries(
 
     entries: dict[str, GlossaryEntry] = {}
     for card in cards:
-        for tag in card.tags:
-            term = taxonomy.lookup(tag)
-            entry = entries.setdefault(key_of(tag), GlossaryEntry(term.name if term else tag, term))
-            entry.uses.append((tag, card))
+        for used_term in card.terms:
+            term = taxonomy.lookup(used_term.tag)
+            entry = entries.setdefault(key_of(used_term.tag), GlossaryEntry(term.name if term else used_term.tag, term))
+            entry.uses.append((used_term, card))
 
-    written: dict[str, dict[str, tuple[str, ...]]] = {key: {} for key in entries}
+    written: dict[str, dict[str, list[dict[str, str]]]] = {key: {} for key in entries}
     unused: list[str] = []
-    for name, text in glossary.items():
-        names = written.get(key_of(name))
-        if names is None:
-            unused.append(name)
-            continue
-        texts = names.get(normalize_term(name), ())
-        if text.strip() not in texts:
-            names[normalize_term(name)] = (*texts, text.strip())
+    for tag, value in glossary.items():
+        if key_of(tag) in written:
+            written[key_of(tag)].setdefault(normalize_term(tag), []).append(glossary_fields(value))
+        else:
+            unused.append(tag)
 
     for key, entry in entries.items():
-        parts = _split_by_definition(entry, written[key])
-        if len(parts) == 1:
-            entry.written = parts[0].written
-        else:
+        names = {name_key: _local_name(name_key, fields) for name_key, fields in written[key].items()}
+        wordings = {
+            name_key: tuple(dict.fromkeys(Wording(f["meaning"], f["definition"]) for f in fields))
+            for name_key, fields in written[key].items()
+        }
+        parts, entry.unused = _split_by_wording(entry, names, wordings)
+        if len(parts) > 1:
             entry.parts = parts
+        else:
+            entry.wordings = parts[0].wordings
+
+        # A video that only ever says "Handheld" gets that heading, as on its HUD, not "Handheld Shot".
+        used = {normalize_term(used_term.tag) for used_term, _ in entry.uses}
+        head = used.pop() if len(used) == 1 else key
+        entry.name = names.get(head, "")
+        if entry.term:
+            every = (entry.term.name, *entry.term.aliases)
+            entry.tag = next(name for name in every if normalize_term(name) == head)
+            entry.aliases = [
+                HudTerm(name, names.get(normalize_term(name), "")).text for name in every if normalize_term(name) != head
+            ]
 
     ordered = sorted(
         entries.values(),
@@ -322,8 +376,21 @@ def collect_entries(
     return ordered, unused
 
 
-def _definition_blocks(entry: GlossaryEntry, labels: Labels) -> list[str]:
-    return [labels.definition.format(text=text) for text in entry.definitions or [labels.no_definition]]
+def _wording_blocks(entry: GlossaryEntry, labels: Labels, english: bool) -> list[str]:
+    """What the term is. The taxonomy explains what an English guide leaves out, and a term without any wording.
+
+    The taxonomy is a Markdown file, so its explanation is used as written.
+    """
+    explanation = entry.term.explanation if entry.term else ""
+    blocks = []
+    for wording in entry.wordings:
+        if wording.meaning:
+            blocks.append(labels.meaning.format(text=_text(wording.meaning)))
+        if wording.definition or (english and explanation):
+            blocks.append(labels.definition.format(text=_text(wording.definition) or explanation))
+    if not entry.wordings and explanation:
+        blocks.append((labels.definition if english else labels.borrowed_definition).format(text=explanation))
+    return blocks or [labels.definition.format(text=labels.no_definition)]
 
 
 def _use_blocks(entry: GlossaryEntry, labels: Labels, total: int) -> list[str]:
@@ -340,20 +407,24 @@ def _use_blocks(entry: GlossaryEntry, labels: Labels, total: int) -> list[str]:
     return blocks
 
 
-def _entry_blocks(entry: GlossaryEntry, labels: Labels, total: int) -> list[str]:
-    term = entry.term
-    aliases = [labels.aliases.format(names=", ".join(map(_text, term.aliases)))] if term and term.aliases else []
-    keywords = [_code_block(term.prompt)] if term and term.prompt else []
-    blocks = [f"### {_text(entry.name)}"]
-    if not entry.parts:
-        blocks += _definition_blocks(entry, labels) + aliases + _use_blocks(entry, labels, total)
-        return blocks + ([labels.keywords, *keywords] if keywords else [])
-    blocks += aliases
-    if keywords:
-        blocks += [labels.shared_keywords.format(name=_text(entry.name)), *keywords]
-    for part in entry.parts:
-        blocks.append(f"#### {_text(part.name)}")
-        blocks += _definition_blocks(part, labels) + _use_blocks(part, labels, total)
+def _entry_blocks(entry: GlossaryEntry, labels: Labels, total: int, english: bool) -> list[str]:
+    aliases = [labels.aliases.format(names=", ".join(map(_text, entry.aliases)))] if entry.aliases else []
+    keywords = [_code_block(entry.term.prompt)] if entry.term and entry.term.prompt else []
+    blocks = [f"### {entry.heading}"]
+    if entry.parts:
+        blocks += aliases
+        if keywords:
+            blocks += [labels.shared_keywords.format(name=_text(entry.tag)), *keywords]
+        for part in entry.parts:
+            blocks.append(f"#### {part.heading}")
+            blocks += _wording_blocks(part, labels, english) + _use_blocks(part, labels, total)
+    else:
+        blocks += _wording_blocks(entry, labels, english) + aliases + _use_blocks(entry, labels, total)
+        if keywords:
+            blocks += [labels.keywords, *keywords]
+    for part in entry.unused:
+        # Only what was written: the entry above already has the taxonomy's explanation if one is missing.
+        blocks += [f"#### {part.heading}", *_wording_blocks(part, labels, english=False)]
     return blocks
 
 
@@ -366,7 +437,7 @@ def render_glossary(
     labels = _labels(annotations)
     blocks = [
         _heading(labels.glossary_title, annotations),
-        labels.glossary_intro.format(video_note=_video_note(labels.glossary_video_note, videos, labels)),
+        labels.glossary_intro.format(video_note=_video_note(videos, labels)),
         labels.glossary_stats.format(terms=len(entries), shots=len(cards), language=_language(annotations)),
     ]
     for category, group in groupby(entries, key=lambda e: e.term and e.term.category):
@@ -375,7 +446,7 @@ def render_glossary(
         else:
             blocks.append(f"## {_text(labels.sections.get(category, category))}")
         for entry in group:
-            blocks += _entry_blocks(entry, labels, len(cards))
+            blocks += _entry_blocks(entry, labels, len(cards), _base_language(annotations) == "en")
     return "\n\n".join(blocks) + "\n"
 
 
@@ -386,12 +457,17 @@ def _sequence_line(card: HudCard) -> str:
     return f"Shot {card.number} ({start}-{end}, {card.shown_duration}s{pace}): {card.prompt_keywords}"
 
 
+def _tag_text(term: HudTerm) -> str:
+    """The tag named as on the HUD's term line, without the meaning: `로우 앵글(Low Angle)`."""
+    return _text(dataclasses.replace(term, meaning="").text)
+
+
 def render_prompts(annotations: dict[str, Any], cards: Sequence[HudCard], videos: Sequence[str]) -> str:
     labels = _labels(annotations)
     fast_cuts = sum(map(is_fast_cut, cards))
     blocks = [
         _heading(labels.prompts_title, annotations),
-        labels.prompts_intro.format(video_note=_video_note(labels.prompts_video_note, videos, labels)),
+        labels.prompts_intro.format(video_note=_video_note(videos, labels)),
         labels.prompts_stats.format(shots=len(cards), fast_cuts=fast_cuts, language=_language(annotations)),
     ]
     if fast_cuts:
@@ -401,7 +477,7 @@ def render_prompts(annotations: dict[str, Any], cards: Sequence[HudCard], videos
         heading = labels.shot_heading.format(number=card.number, start=start, end=end, duration=card.shown_duration)
         blocks += [
             f"## {heading}{labels.fast_cut_mark if is_fast_cut(card) else ''}",
-            labels.tags.format(tags=" · ".join(map(_text, card.tags))),
+            labels.tags.format(tags=" · ".join(map(_tag_text, card.terms))),
             labels.explanation.format(text=_text(card.explanation)),
             _code_block(card.prompt_keywords),
         ]
@@ -443,7 +519,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"INVALID: {_count(len(errors), 'error')} in {args.annotations}; nothing was written")
             return EXIT_INVALID
 
-        cards = build_cards(annotations)
+        cards = build_cards(annotations, taxonomy)
         entries, unused = collect_entries(cards, annotations.get("glossary") or {}, taxonomy)
         videos = [name for name in OUTPUT_NAMES.values() if (args.annotations.parent / name).is_file()]
         glossary_path, prompts_path = outdir / GLOSSARY_NAME, outdir / PROMPTS_NAME
@@ -454,12 +530,12 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_USAGE
 
     printed = [part for entry in entries for part in entry.parts or [entry]]
-    undefined = [e.name for e in printed if not e.definitions]
+    undefined = [e.tag for e in printed if not e.wordings and not (e.term and e.term.explanation)]
     print(f"Wrote {glossary_path}: {_count(len(entries), 'term')}, {len(undefined)} without a definition")
     print(f"Wrote {prompts_path}: {_count(len(cards), 'shot')}, {_count(sum(map(is_fast_cut, cards)), 'fast cut')}")
     if undefined:
         print(f"No definition for: {', '.join(undefined)}. Define each one under 'glossary' in {args.annotations.name}.")
-    english = [e.name for e in printed if e.definitions and not e.written]
+    english = [e.tag for e in printed if not e.wordings and e.term and e.term.explanation]
     if english and _base_language(annotations) != "en":
         print(f"English definition used, no {_language(annotations)} entry in 'glossary': {', '.join(english)}")
     if unused:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import itertools
 import json
 import math
 import subprocess
@@ -15,6 +16,7 @@ from typing import Any
 import helpers
 
 import _common
+import hud
 import validate_annotations as va
 
 MINI_TAXONOMY = helpers.FIXTURES / "taxonomy_mini.md"
@@ -56,6 +58,7 @@ def annotations_doc(*spans: tuple[float, float]) -> dict[str, Any]:
                 "tags": ["Low Angle", "Dolly-In"],
                 "explanation": "The camera looks up, so the subject feels powerful.",
                 "prompt_keywords": "low-angle dolly-in, golden hour rim light, 35mm",
+                "study_mode": "freeze",  # held for as long as the text takes to read
             }
             for number, (start, end) in enumerate(spans, start=1)
         ],
@@ -371,8 +374,14 @@ class Annotations(RuleCase):
             ],
         )
 
+    def tag_without_taxonomy(self, *tags: str) -> None:
+        """Give the first shot these tags, all explained in the glossary, with no taxonomy to check them against."""
+        self.taxonomy = None
+        self.shot["tags"] = list(tags)
+        self.doc["glossary"] = {tag: {"meaning": "x"} for tag in ("Low Angle", "Dolly-In", *tags)}
+
     def test_two_or_three_tags(self) -> None:
-        tags = ["Low Angle", "Dolly-In", "Hard Cut", "Wide Shot"]
+        tags = ["Low Angle", "Dolly-In", "Close-Up", "Wide Shot"]
         for count in (2, 3):
             self.shot["tags"] = tags[:count]
             self.assert_clean()
@@ -386,17 +395,15 @@ class Annotations(RuleCase):
                 self.assert_error("shot 1 (shots[0].tags)", "expected an array")
 
     def test_tag_length(self) -> None:
-        self.taxonomy = None
-        self.shot["tags"] = ["Low Angle", "A" * 40]
+        self.tag_without_taxonomy("Low Angle", "A" * 40)
         self.assert_clean()
-        self.shot["tags"] = ["Low Angle", "A" * 41]
+        self.tag_without_taxonomy("Low Angle", "A" * 41)
         self.assert_error("shot 1 (shots[0].tags[1])", "41 characters", "limit is 40")
-        self.shot["tags"] = ["Low Angle", "X"]
+        self.tag_without_taxonomy("Low Angle", "X")
         self.assert_clean()
 
     def test_tag_characters(self) -> None:
-        self.taxonomy = None
-        self.shot["tags"] = ["Low Angle", "Shot/Reverse Shot (A+B) & Worm's-Eye No. 2"[:40]]
+        self.tag_without_taxonomy("Low Angle", "Shot/Reverse Shot (A+B) & Worm's-Eye No. 2"[:40])
         self.assert_clean()
         for tag in ("로우 앵글", "Low Angle (로우)", "Café Shot", "Low, Angle", "Low\nAngle", "Low|Angle", "{Low}", "-Low",
                     " Low", "Low ", "Low\u00a0Angle", "Dolly\u2011In"):
@@ -421,28 +428,31 @@ class Annotations(RuleCase):
                 self.assertEqual(
                     self.check()[0], [f"shot 1 (shots[0].tags[2]): {second!r} repeats {first!r}, another name for the same term"]
                 )
-        self.taxonomy = None  # without one, nothing says that they are the same
-        self.shot["tags"] = ["CU", "Close-Up"]
+        self.tag_without_taxonomy("CU", "Close-Up")  # nothing says that they are the same
         self.assert_clean()
 
     def test_title_case_warning(self) -> None:
         self.shot["tags"] = ["low angle", "Dolly-In"]
         self.assert_warning("shot 1 (shots[0].tags[0])", "Title Case", "write 'Low Angle'")
-        self.taxonomy = None
         for tag in ("Close-up", "rack focus", "180-degree Rule"):
             with self.subTest(tag):
-                self.shot["tags"] = ["Low Angle", tag]
+                self.tag_without_taxonomy("Low Angle", tag)
                 self.assert_warning("shot 1 (shots[0].tags[1])", "Title Case", repr(tag))
         for tag in ("Over-the-Shoulder Shot", "Rule of Thirds", "35mm Lens", "J-Cut", "POV", "Worm's-Eye View", "Dolly in"):
             with self.subTest(tag):
-                self.shot["tags"] = ["Low Angle", tag]
+                self.tag_without_taxonomy("Low Angle", tag)
                 self.assert_clean()
 
     def test_tag_outside_the_taxonomy(self) -> None:
         self.shot["tags"] = ["Low Angle", "Snorricam"]
-        self.assert_warning("shot 1 (shots[0].tags[1])", "'Snorricam' is not in the taxonomy", "glossary")
-        self.doc["glossary"] = {"Snorricam": "A camera strapped to the actor."}
+        errors, (tag, meaning) = self.check()
+        self.assertEqual(errors, [])
+        self.assert_message([tag], "shot 1 (shots[0].tags[1])", "'Snorricam' is not in the taxonomy", "glossary")
+        self.assert_message([meaning], "glossary", "no 'en' meaning for Snorricam;")
+        self.doc["glossary"] = {"Snorricam": {"meaning": "camera strapped to the actor"}}
         self.assert_clean()
+        self.doc["glossary"] = {"Snorricam": "A camera strapped to the actor."}
+        self.assert_warning("glossary", "no 'en' meaning for Snorricam;", "its name alone")
         self.shot["tags"] = ["Low Angle", "Push In"]
         self.doc.pop("glossary")
         self.assert_clean()
@@ -466,7 +476,7 @@ class Annotations(RuleCase):
     def test_cjk_counts_two_columns(self) -> None:
         self.doc = annotations_doc((0.0, 1.0))
         self.shot = self.doc["shots"][0]
-        self.doc.update(language="ko", glossary={"Low Angle": "낮은 구도.", "Dolly-In": "다가가기."})
+        self.doc.update(language="ko", glossary={"Low Angle": {"meaning": "낮은 구도"}, "Dolly-In": {"meaning": "다가가기"}})
         self.shot["explanation"] = "가" * 55 + "a"
         self.assert_warning("shot 1 (shots[0].explanation)", "111 display columns")
         self.shot["explanation"] = "가" * 100
@@ -491,31 +501,55 @@ class Annotations(RuleCase):
         self.assert_clean()
 
     def test_language_script_warnings(self) -> None:
-        glossary = {"Low Angle": "x", "Dolly-In": "x"}
-        for language, text, expected in (
-            ("ko", "The camera looks up.", "Hangul"),
-            ("ko-KR", "カメラが見上げる。", "Hangul"),
-            ("ja", "The camera looks up.", "Hiragana"),
-            ("zh-Hant", "The camera looks up.", "Cjk"),
-            ("en", "카메라가 올려다본다.", "set 'language'"),
-            ("en-GB", "カメラ", "set 'language'"),
+        def write(language: str, right: str, field: str, text: str) -> None:
+            """A guide with `right` everywhere but in one field."""
+            meaning, definition = {"meaning": right}, {"meaning": right, "definition": right}
+            self.doc = annotations_doc((0.0, 1.0))
+            self.doc.update(language=language, glossary={"Low Angle": definition, "Dolly-In": meaning, "Push-In": right})
+            shot = self.doc["shots"][0]
+            shot["explanation"] = right
+            if field == "explanation":
+                shot["explanation"] = text
+            elif field == "string":
+                self.doc["glossary"]["Push-In"] = text
+            else:
+                definition[field] = text
+
+        places = {
+            "explanation": "shot 1 (shots[0].explanation)",
+            "meaning": "glossary['Low Angle'].meaning",
+            "definition": "glossary['Low Angle'].definition",
+            "string": "glossary['Push-In']",
+        }
+        for language, right, wrong, expected in (
+            ("ko", "올려다본다", "The camera looks up", "language is 'ko' but the text has no Hangul characters"),
+            ("ko-KR", "올려다본다", "カメラが見上げる", "no Hangul characters"),
+            ("ja", "見上げる", "The camera looks up", "no Hiragana/"),
+            ("zh-Hant", "低角度仰拍", "The camera looks up", "no Cjk characters"),
+            ("en", "The camera looks up", "카메라가 올려다본다", "set 'language'"),
+            ("en-GB", "The camera looks up", "カメラ", "set 'language'"),
         ):
-            with self.subTest(language=language, text=text):
-                self.doc = annotations_doc((0.0, 1.0))
-                self.doc.update(language=language, glossary=glossary)
-                self.doc["shots"][0]["explanation"] = text
-                self.assert_warning("shot 1 (shots[0].explanation)", expected)
+            for field, place in places.items():
+                with self.subTest(language=language, field=field):
+                    write(language, right, field, wrong)
+                    self.assert_warning(place, expected)
         for language, text in (
-            ("ko", "로우 앵글(Low Angle)로 올려다본다."),
-            ("ja", "ローアングル(Low Angle)で見上げる。"),
-            ("zh", "低角度仰拍。"),
-            ("fr", "La caméra regarde vers le haut."),
+            ("ko", "POV처럼 Low Angle로 올려다본다"),
+            ("ja", "ローアングル(Low Angle)で見上げる"),
+            ("zh", "低角度仰拍"),
+            ("fr", "La caméra regarde vers le haut"),
         ):
-            with self.subTest(language=language, text=text):
-                self.doc = annotations_doc((0.0, 1.0))
-                self.doc.update(language=language, glossary=glossary)
-                self.doc["shots"][0]["explanation"] = text
-                self.assert_clean()
+            for field in places:
+                with self.subTest(language=language, field=field, text=text):
+                    write(language, text, field, text)
+                    self.assert_clean()
+
+    def test_a_name_may_stay_in_english(self) -> None:
+        self.doc = annotations_doc((0.0, 1.0))
+        self.doc["shots"][0]["explanation"] = "올려다본다."
+        entry = {"name": "Low Angle Shot", "meaning": "올려다보는 구도"}
+        self.doc.update(language="ko", glossary={"Low Angle": entry, "Dolly-In": {"meaning": "다가가는 움직임"}})
+        self.assert_clean()
 
     def test_prompt_length(self) -> None:
         self.shot["prompt_keywords"] = "a" * 200
@@ -547,14 +581,72 @@ class Annotations(RuleCase):
         for value in ([], "Low Angle", 3):
             self.doc["glossary"] = value
             self.assert_error("glossary", "expected an object")
-        for value in ("", " ", None, ["x"]):
+        for value in ("", " "):
             with self.subTest(value=value):
                 self.doc["glossary"] = {"Low Angle": value}
-                self.assert_error("glossary['Low Angle']", "one-line definition")
+                self.assert_error("glossary['Low Angle']", "expected one line of text", repr(value))
+        for value in (None, ["x"], 5, True):
+            with self.subTest(value=value):
+                self.doc["glossary"] = {"Low Angle": value}
+                self.assert_error(
+                    "glossary['Low Angle']", "an object with name, meaning, definition, or a one-line definition", repr(value)
+                )
         for value in ("a\nb", "a\rb"):
             with self.subTest(value=value):
                 self.doc["glossary"] = {"Low Angle": value}
                 self.assert_error("glossary['Low Angle']", "single line")
+
+    def test_glossary_entry_needs_a_meaning_or_a_definition(self) -> None:
+        for value in (
+            {"meaning": "camera looks up"},
+            {"definition": "The camera looks up."},
+            {"name": "Low Shot", "meaning": "camera looks up", "definition": "The camera looks up."},
+        ):
+            with self.subTest(value=value):
+                self.doc["glossary"] = {"Low Angle": value}
+                self.assert_clean()
+        for value in ({}, {"name": "로우 앵글"}):
+            with self.subTest(value=value):
+                self.doc["glossary"] = {"Low Angle": value}
+                self.assert_error("glossary['Low Angle']", "needs a 'meaning' or a 'definition'")
+
+    def test_glossary_fields_are_lines_of_text(self) -> None:
+        for key in ("name", "meaning", "definition"):
+            for value, needle in (
+                ("", "leave it out"), (" ", "leave it out"), (None, "got None"), (5, "got 5"), (["x"], "got ['x']"),
+                ("a\nb", "single line"), ("a\u2028b", "single line"), ("a\tb", "control character(s) U+0009"),
+            ):
+                with self.subTest(key=key, value=value):
+                    self.doc["glossary"] = {"Low Angle": {"meaning": "x", "definition": "x", key: value}}
+                    self.assert_error(f"glossary['Low Angle'].{key}", needle)
+
+    def test_unknown_glossary_field(self) -> None:
+        self.doc["glossary"] = {"Low Angle": {"meaning": "x", "meaningg": "y"}}
+        self.assert_error("glossary['Low Angle'].meaningg", "unknown field", "only name, meaning, definition")
+
+    def test_glossary_widths(self) -> None:
+        self.doc["language"] = "ko"
+        for shot in self.doc["shots"]:
+            shot["explanation"] = "올려다본다."
+        dolly = {"meaning": "다가가는 움직임"}
+        for key, limit in (("name", 30), ("meaning", 50)):
+            for text in ("가" + "a" * (limit - 2), "가" * (limit // 2), f"  {'가' * (limit // 2)}  "):
+                with self.subTest(key=key, text=text):
+                    self.doc["glossary"] = {"Low Angle": {"meaning": "뜻", key: text}, "Dolly-In": dolly}
+                    self.assert_clean()
+            for text in ("가" + "a" * (limit - 1), "가" * (limit // 2) + "a"):
+                with self.subTest(key=key, text=text):
+                    self.doc["glossary"] = {"Low Angle": {"meaning": "뜻", key: text}, "Dolly-In": dolly}
+                    self.assert_error(f"glossary['Low Angle'].{key}", f"{limit + 1} display columns, the limit is {limit}")
+
+    def test_a_long_definition_is_a_warning(self) -> None:
+        for wrap, at in ((lambda text: text, "glossary['Low Angle']"),
+                         (lambda text: {"definition": text}, "glossary['Low Angle'].definition")):
+            with self.subTest(at):
+                self.doc["glossary"] = {"Low Angle": wrap("a" * 200)}
+                self.assert_clean()
+                self.doc["glossary"] = {"Low Angle": wrap("a" * 201)}
+                self.assert_warning(at, "201 display columns", "200")
 
     def test_unused_glossary_entry(self) -> None:
         self.doc["glossary"] = {"low angle": "Matched by spelling.", "Push-In": "Matched by alias."}
@@ -567,17 +659,250 @@ class Annotations(RuleCase):
                 self.doc["glossary"] = {term: "x"}
                 self.assert_warning(f"glossary[{term!r}]", "no shot uses this tag")
 
-    def test_other_languages_need_a_definition_for_every_tag(self) -> None:
-        self.doc = annotations_doc((0.0, 1.0))
+    def test_other_languages_need_a_meaning_for_every_tag(self) -> None:
         self.doc["language"] = "ko"
-        self.doc["shots"][0]["explanation"] = "아래에서 올려다본다."
-        self.assert_warning("glossary", "no 'ko' definition for Low Angle, Dolly-In")
-        self.doc["glossary"] = {"Low Angle": "낮은 구도."}
-        self.assert_warning("glossary", "no 'ko' definition for Dolly-In")
-        self.doc["glossary"]["Push-In"] = "다가가는 움직임."
+        for shot in self.doc["shots"]:
+            shot["explanation"] = "아래에서 올려다본다."
+        self.assert_warning("glossary", "no 'ko' meaning for Low Angle, Dolly-In;", "its own 'meaning'", "its name alone")
+        self.doc["glossary"] = {"Low Angle": "낮은 구도.", "Dolly-In": {"name": "달리 인", "definition": "다가간다."}}
+        self.assert_warning("glossary", "no 'ko' meaning for Low Angle, Dolly-In;")
+        self.doc["glossary"]["Dolly-In"]["meaning"] = "다가가는 움직임"
+        self.assert_warning("glossary", "no 'ko' meaning for Low Angle;")
+        self.doc["glossary"]["Low Angle"] = {"meaning": "올려다보는 구도"}
         self.assert_clean()
 
-    def test_missing_definitions_are_summed_up_while_the_file_is_partial(self) -> None:
+    def test_only_the_standard_name_covers_the_other_names_of_a_term(self) -> None:
+        self.taxonomy = _common.load_taxonomy()
+        for used in (("Pan Right",) * 3, ("Pan Left", "Pan Right", "Pan Left")):
+            with self.subTest(used=used):
+                self.doc["language"] = "ko"
+                for shot, tag in zip(self.doc["shots"], used):
+                    shot.update(tags=["Low Angle", tag], explanation="카메라가 돌아간다.")
+                self.doc["glossary"] = {
+                    "Low Angle": {"meaning": "올려다보는 구도"}, "Pan Left": {"meaning": "왼쪽으로 돌리는 움직임"},
+                }
+                self.assert_warning("glossary", "no 'ko' meaning for Pan Right;")
+                self.doc["glossary"]["Pan"] = {"meaning": "카메라를 제자리에서 돌리는 움직임"}
+                self.assert_clean()
+
+    def test_an_english_guide_needs_a_meaning_only_where_the_taxonomy_has_none(self) -> None:
+        self.shot["tags"] = ["Low Angle", "Hard Cut"]  # the fixture's Editing table has no short texts
+        self.assert_warning("glossary", "no 'en' meaning for Hard Cut;")
+        self.doc["glossary"] = {"Hard Cut": {"meaning": "one shot replaces the other at once"}}
+        self.assert_clean()
+
+    def test_the_warning_names_what_the_hud_shows_bare(self) -> None:
+        texts = ("뜻.", {"meaning": "뜻"}, {"name": "이름", "definition": "뜻."}, None)
+        tags = ["Dolly-In", "Push-In", "Track-In"]
+        self.doc = annotations_doc((0.0, 1.0), (1.0, 2.0), (2.0, 3.0))
+        for shot, tag in zip(self.doc["shots"], tags):
+            shot.update(tags=["Low Angle", tag], explanation="올려다본다.")
+        self.doc["language"] = "ko"
+        for entries in itertools.product(texts, repeat=3):
+            given = {tag: value for tag, value in zip(tags, entries) if value}
+            self.doc["glossary"] = {"Low Angle": {"meaning": "올려다보는 구도"}, **given}
+            shown = {t.tag: t.text for card in hud.build_cards(self.doc, self.taxonomy) for t in card.terms}
+            bare = [tag for tag in tags if "뜻" not in shown[tag]]
+            with self.subTest(given=given):
+                if bare:
+                    self.assert_warning("glossary", f"no 'ko' meaning for {', '.join(bare)};")
+                else:
+                    self.assert_clean()
+
+    def test_term_line_width(self) -> None:
+        self.doc = annotations_doc((0.0, 1.0))
+        self.doc["shots"][0]["tags"] = ["Low Angle", "Dolly-In", "Hard Cut"]
+        fixed = va.display_width("Low Angle ()  ·  Dolly-In ()  ·  Hard Cut ()")
+        for extra, warned in ((0, False), (1, True)):
+            total = 150 - fixed + extra
+            meanings = ["a" * (total // 3), "a" * (total // 3), "a" * (total - 2 * (total // 3))]
+            self.doc["glossary"] = {tag: {"meaning": m} for tag, m in zip(self.doc["shots"][0]["tags"], meanings)}
+            with self.subTest(extra=extra):
+                if warned:
+                    self.assert_warning(
+                        "shot 1 (shots[0].tags)", "term line is 151 display columns; over 150", "shorter 'meaning'", "third tag"
+                    )
+                else:
+                    self.assert_clean()
+
+    def test_term_line_counts_names_in_cjk_columns(self) -> None:
+        self.doc = annotations_doc((0.0, 1.0))
+        self.doc["language"] = "ko"
+        self.doc["shots"][0]["explanation"] = "올려다본다."
+        # 가 x15 (Low Angle: 가 x25) is 30 + 13 + 50 columns, twice, plus the separator.
+        entry = {"name": "가" * 15, "meaning": "나" * 25}
+        self.doc["glossary"] = {"Low Angle": entry, "Dolly-In": entry}
+        self.assert_warning("shot 1 (shots[0].tags)", f"term line is {30 + 13 + 50 + 5 + 30 + 12 + 50} display columns")
+
+    def test_study_mode(self) -> None:
+        self.doc = annotations_doc((0.0, 10.0))
+        self.shot = self.doc["shots"][0]
+        for mode in ("normal", "freeze", "slow"):
+            with self.subTest(mode):
+                self.shot["study_mode"] = mode
+                self.assert_clean()
+        for mode in ("Slow", "pause", "", None, 1, ["slow"]):
+            with self.subTest(mode=mode):
+                self.shot["study_mode"] = mode
+                self.assert_error("shot 1 (shots[0].study_mode)", "expected one of normal, freeze, slow", repr(mode))
+
+    def test_slow_factor(self) -> None:
+        self.shot["study_mode"] = "slow"
+        for value in (0.1, 0.5, 0.999):
+            with self.subTest(value=value):
+                self.shot["slow_factor"] = value
+                self.assert_clean()
+        for value in (0.099, 0, -0.5, 1, 1.0, 2, "0.5", None, True, math.nan, HUGE):
+            with self.subTest(value=str(value)[:8]):
+                self.shot["slow_factor"] = value
+                self.assert_error("shot 1 (shots[0].slow_factor)", "a playback speed from 0.1 up to but not including 1")
+
+    def test_freeze_duration(self) -> None:
+        for mode in ("freeze", "slow"):
+            self.shot["study_mode"] = mode
+            for value in (0.001, 1.5, 10, 10.0):
+                with self.subTest(mode=mode, value=value):
+                    self.shot["freeze_duration"] = value
+                    self.assertEqual(self.check()[0], [])
+            for value in (0, -1, 10.001, "2", None, True, math.inf, HUGE):
+                with self.subTest(mode=mode, value=str(value)[:8]):
+                    self.shot["freeze_duration"] = value
+                    self.assert_error("shot 1 (shots[0].freeze_duration)", "seconds above 0 and up to 10")
+
+    def test_freeze_at(self) -> None:
+        start, end = self.shot["start"], self.shot["end"]
+        for mode in ("freeze", "slow"):
+            self.shot["study_mode"] = mode
+            for value in (start, (start + end) / 2, end - 0.001):
+                with self.subTest(mode=mode, value=value):
+                    self.shot["freeze_at"] = value
+                    self.assertEqual(self.check()[0], [])
+            for value in (start - 0.001, end, end + 1, "1.0", None, True, math.nan):
+                with self.subTest(mode=mode, value=str(value)[:8]):
+                    self.shot["freeze_at"] = value
+                    self.assert_error(
+                        "shot 1 (shots[0].freeze_at)",
+                        "a time inside the shot in seconds, from its start up to but not including its end",
+                    )
+
+    def test_study_numbers_belong_to_their_mode(self) -> None:
+        for field, value, owners, others in (
+            ("slow_factor", 0.5, '"slow"', ("normal", "freeze")),
+            ("freeze_duration", 2, '"freeze" or "slow"', ("normal",)),
+            ("freeze_at", 0.5, '"freeze" or "slow"', ("normal",)),
+        ):
+            for mode in (*others, None):
+                with self.subTest(field=field, mode=mode):
+                    self.doc = annotations_doc()
+                    shot = self.doc["shots"][0]
+                    shot.update({"study_mode": mode, field: value})
+                    stated = f"study_mode is {mode!r}"
+                    if mode is None:
+                        del shot["study_mode"]
+                        stated = "the shot has no study_mode"
+                    self.assert_error(f"shot 1 (shots[0].{field})", f'only goes with "study_mode": {owners}, but {stated}')
+
+    def test_a_misspelled_mode_does_not_blame_the_number_beside_it(self) -> None:
+        self.shot.update(study_mode="slwo", slow_factor=0.5)
+        self.assert_error("shot 1 (shots[0].study_mode)", "'slwo'")
+        self.shot["slow_factor"] = 5
+        self.assertEqual(len(self.check()[0]), 2)
+
+    def one_shot(self, duration: float, *, start: float = 0.0, columns: int = 120, **fields: Any) -> None:
+        """One shot whose explanation and term line are `columns` wide together: 120 take 4 seconds to read."""
+        self.doc = annotations_doc((start, round(start + duration, 3)))
+        self.shot = self.doc["shots"][0]
+        del self.shot["study_mode"]
+        self.doc["glossary"] = {"Low Angle": {"meaning": "x"}, "Dolly-In": {"meaning": "x"}}
+        self.shot.update(explanation="a" * (columns - len("Low Angle (x)  ·  Dolly-In (x)")), **fields)
+
+    def test_a_shot_played_as_it_is_that_is_over_before_its_text_is_read(self) -> None:
+        for fields in ({}, {"study_mode": "normal"}):
+            with self.subTest(fields):
+                self.one_shot(2.1, **fields)
+                self.assertEqual(
+                    self.check(),
+                    ([], [
+                        "shot 1 (shots[0].study_mode): on screen for 2.1 s in the study video, but its text takes about "
+                        "4.0 s to read; use 'freeze' or 'slow' (the hold is then sized by itself), or shorten the text"
+                    ]),
+                )
+                self.one_shot(4.0, **fields)
+                self.assert_clean()
+
+    def test_a_stated_hold_that_is_too_short_to_read(self) -> None:
+        for fields, seconds in (
+            ({"study_mode": "freeze", "freeze_duration": 1.5}, "2.5"),
+            ({"study_mode": "slow", "freeze_duration": 0.7}, "2.7"),
+            ({"study_mode": "slow", "slow_factor": 0.4, "freeze_duration": 0.3}, "2.8"),
+        ):
+            with self.subTest(fields):
+                self.one_shot(1.0, **fields)
+                self.assertEqual(
+                    self.check(),
+                    ([], [
+                        f"shot 1 (shots[0].freeze_duration): on screen for {seconds} s in the study video, but its text "
+                        "takes about 4.0 s to read; leave freeze_duration out (the hold is then sized by itself) or "
+                        "raise it, or shorten the text"
+                    ]),
+                )
+
+    def test_a_little_less_than_the_reading_time_is_fine(self) -> None:
+        for start in (0.0, 7.05, 59.9):
+            for duration, fields in (
+                (3.4, {}),  # 85% of 4 seconds
+                (3.4, {"study_mode": "normal"}),
+                (1.0, {"study_mode": "freeze", "freeze_duration": 2.4}),
+                (1.0, {"study_mode": "slow", "freeze_duration": 1.4}),
+            ):
+                with self.subTest(start=start, duration=duration, fields=fields):
+                    self.one_shot(duration, start=start, **fields)
+                    self.assert_clean()
+                    self.one_shot(round(duration - 0.01, 3), start=start, **fields)
+                    self.assertEqual(len(self.check()[1]), 1)
+
+    def test_shots_left_to_size_themselves_never_warn(self) -> None:
+        for columns in (60, 120, 140):
+            for duration in (0.1, 0.8, 1.0, 1.7, 5.0):  # 0.8 s slowed to 1.6 s is 80% of what 60 columns take
+                for fields in ({"study_mode": "freeze"}, {"study_mode": "slow"}, {"study_mode": "slow", "slow_factor": 0.9}):
+                    with self.subTest(columns=columns, duration=duration, fields=fields):
+                        self.one_shot(duration, columns=columns, **fields)
+                        self.assert_clean()
+        for tag in ("Dolly-In", "Close-Up"):  # slowed and held by the automatic rule, up to 1.2 s
+            with self.subTest(tag):
+                self.one_shot(1.199)
+                self.shot["tags"] = ["Low Angle", tag]
+                self.doc["glossary"] = {}
+                self.assert_clean()
+                self.one_shot(1.2)
+                self.assert_warning("shot 1 (shots[0].study_mode)", "on screen for 1.2 s", "'freeze' or 'slow'")
+
+    def test_the_meanings_on_the_hud_take_time_to_read(self) -> None:
+        self.one_shot(4.0)
+        self.assert_clean()
+        self.doc["glossary"]["Low Angle"]["meaning"] = "x" * 50
+        self.assert_warning("shot 1 (shots[0].study_mode)", "its text takes about 5.6 s to read")
+        self.doc["glossary"]["Low Angle"] = {"meaning": "x", "definition": "x" * 150}
+        self.assert_clean()
+        self.doc["glossary"] = {}  # an English guide shows the taxonomy's short meanings instead
+        self.assert_warning("shot 1 (shots[0].study_mode)", "its text takes about 6.0 s to read")
+
+    def test_every_shot_is_checked_under_its_own_number(self) -> None:
+        self.doc = annotations_doc((4.0, 6.0), (0.0, 4.0), (6.0, 7.5))
+        for shot, number in zip(self.doc["shots"], (12, 3, 40)):
+            shot.update(shot_id=number, study_mode="normal")
+        self.assertEqual(
+            [w.split(":")[0] for w in self.check()[1]], ["shot 12 (shots[0].study_mode)", "shot 40 (shots[2].study_mode)"]
+        )
+
+    def test_reading_time_waits_until_the_file_has_no_errors(self) -> None:
+        self.one_shot(2.0)
+        self.assertEqual(len(self.check()[1]), 1)
+        self.shot["prompt_keywords"] = ""
+        errors, warnings = self.check()
+        self.assertEqual((len(errors), warnings), (1, []))
+
+    def test_missing_meanings_are_summed_up_while_the_file_is_partial(self) -> None:
         names = [f"Term {n}" for n in range(1, 38)]
         self.doc = annotations_doc(*((float(n), n + 1.0) for n in range(19)))
         self.doc["language"] = "ko"
@@ -589,15 +914,21 @@ class Annotations(RuleCase):
 
         self.assertEqual(
             warning(allow_partial=True),
-            ["glossary: 37 tag(s) have no 'ko' definition yet: Term 1, Term 2, Term 3, Term 4, Term 5 … and 32 more"],
+            ["glossary: 37 tag(s) have no 'ko' meaning yet: Term 1, Term 2, Term 3, Term 4, Term 5 … and 32 more"],
         )
-        self.assertEqual(warning(), [f"glossary: no 'ko' definition for {', '.join(names)}"])
-        self.doc["glossary"] = {name: "뜻." for name in names[5:]}
+        self.assertEqual(
+            warning(),
+            [
+                f"glossary: no 'ko' meaning for {', '.join(names)}; "
+                "give each tag its own 'meaning', or the HUD shows its name alone"
+            ],
+        )
+        self.doc["glossary"] = {name: {"meaning": "뜻"} for name in names[5:]}
         self.assertEqual(
             warning(allow_partial=True),
-            ["glossary: 5 tag(s) have no 'ko' definition yet: Term 1, Term 2, Term 3, Term 4, Term 5"],
+            ["glossary: 5 tag(s) have no 'ko' meaning yet: Term 1, Term 2, Term 3, Term 4, Term 5"],
         )
-        self.doc["glossary"].update({name: "뜻." for name in names[:5]})
+        self.doc["glossary"].update({name: {"meaning": "뜻"} for name in names[:5]})
         self.assertEqual((warning(allow_partial=True), warning()), ([], []))
 
     def test_every_message_names_the_shot_by_number_and_path(self) -> None:
@@ -608,12 +939,14 @@ class Annotations(RuleCase):
         self.assertEqual([e.split(": ")[0] for e in errors], [f"shot 81 (shots[0].{field})" for field in fields])
         self.assertEqual(
             {w.split(": ")[0] for w in warnings},
-            {"shot 81 (shots[0].mood)", "shot 81 (shots[0].tags[0])", "shot 81 (shots[0].tags[1])"},
+            {"shot 81 (shots[0].mood)", "shot 81 (shots[0].tags[0])", "shot 81 (shots[0].tags[1])", "glossary"},
         )
         self.shot["shot_id"] = "81"
         errors, warnings = self.check()
         self.assertEqual([e.split(": ")[0] for e in errors], [f"shots[0].{field}" for field in ["shot_id", *fields]])
-        self.assertEqual({w.split(": ")[0] for w in warnings}, {"shots[0].mood", "shots[0].tags[0]", "shots[0].tags[1]"})
+        self.assertEqual(
+            {w.split(": ")[0] for w in warnings}, {"shots[0].mood", "shots[0].tags[0]", "shots[0].tags[1]", "glossary"}
+        )
 
     def test_every_problem_is_reported_at_once(self) -> None:
         self.doc["shots"][0]["tags"] = ["Low Angle"]
@@ -741,11 +1074,29 @@ class CommandLine(unittest.TestCase):
             shot.update(tags=tags, explanation="올려다본다.")
         path = self.save("annotations.json", doc)
         self.assertIn(
-            "warning: glossary: 6 tag(s) have no 'ko' definition yet: "
+            "warning: glossary: 6 tag(s) have no 'ko' meaning yet: "
             "Low Angle, Dolly-In, Wide Shot, Close-Up, Hard Cut … and 1 more\n",
             self.validate(path, "--allow-partial").stdout,
         )
-        self.assertIn("Close-Up, Hard Cut, Static Shot\n", self.validate(path).stdout)
+        self.assertIn("Close-Up, Hard Cut, Static Shot; give each tag its own 'meaning'", self.validate(path).stdout)
+
+    def test_study_and_glossary_problems_in_text_and_json(self) -> None:
+        doc = annotations_doc()
+        doc["shots"][1].update(study_mode="slow", slow_factor=1.5)
+        doc["glossary"] = {"Low Angle": {"name": "가" * 16, "meaning": "x"}}
+        path = self.save("annotations.json", doc)
+        messages = [
+            "shot 2 (shots[1].slow_factor): expected a playback speed from 0.1 up to but not including 1, got 1.5",
+            "glossary['Low Angle'].name: 32 display columns, the limit is 30 (a CJK character counts as 2)",
+        ]
+        proc = self.validate(path)
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual([line for line in proc.stdout.splitlines() if line.startswith("error: ")], [f"error: {m}" for m in messages])
+        self.assertEqual(json.loads(self.validate(path, "--json").stdout)["errors"], messages)
+        doc["shots"][1]["slow_factor"] = 0.9
+        doc["glossary"]["Low Angle"]["name"] = "로우 앵글"
+        proc = self.validate(self.save("annotations.json", doc))
+        self.assertEqual(proc.returncode, 0, proc.stdout)
 
     def test_partial(self) -> None:
         doc = annotations_doc()
@@ -792,6 +1143,19 @@ class CommandLine(unittest.TestCase):
                     self.assertTrue(proc.stderr.startswith("error: "), proc.stderr)
                     self.assertIn(message, proc.stderr)
                     self.assertIn(str(bad), proc.stderr)
+
+    def test_a_repeated_key_exits_two_and_is_named(self) -> None:
+        good = self.save("annotations.json", annotations_doc())
+        path = self.dir / "repeated.json"
+        doc = json.dumps({**annotations_doc(), "glossary": {"Low Angle": "a", "@": "b"}})
+        path.write_text(doc.replace('"@"', '"Low Angle"'), encoding="utf-8")
+        for args in ((path,), (path, "--json"), (good, "--shots", path)):
+            with self.subTest(args=args[1:]):
+                proc = self.validate(*args)
+                self.assertEqual((proc.returncode, proc.stdout), (2, ""))
+                self.assertEqual(
+                    proc.stderr, f"error: {path} is not valid JSON: the key 'Low Angle' appears twice in one object\n"
+                )
 
     def test_unusable_taxonomy_exits_two(self) -> None:
         path = self.save("annotations.json", annotations_doc())

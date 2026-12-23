@@ -15,8 +15,8 @@ from typing import Collection, Iterable, NamedTuple, Sequence
 
 from _common import ShotnoteError
 from fonts import FontMetrics, is_invisible, load_metrics
-from hud import RGB, FontChoice, HudCard, HudStyle
-from hud_png import Rect, Run, layout_card
+from hud import RGB, Badge, FontChoice, HudCard, HudStyle
+from hud_png import Polygon, Rect, Run, layout_card
 
 FONTS_DIR = "fonts"
 
@@ -53,7 +53,7 @@ class CardTiming(NamedTuple):
     card: HudCard
     start: int
     end: int
-    badge: tuple[int, int] | None = None  # when the FREEZE badge shows
+    badges: tuple[tuple[Badge, int, int], ...] = ()  # each with its start and end
 
 
 def escape_text(text: str) -> str:
@@ -87,25 +87,29 @@ class _Writer:
         if end > start:
             self.lines.append(f"Dialogue: {layer},{_timestamp(start)},{_timestamp(end)},HUD,,0,0,0,,{text}")
 
-    def rect(self, layer: int, start: int, end: int, rect: Rect) -> None:
-        alpha = round((1 - rect.opacity) * 255)
+    def polygon(self, layer: int, start: int, end: int, shape: Polygon) -> None:
+        # libass places a drawing by its bounding box, so its own coordinates start at 0.
+        left, top = (min(axis) for axis in zip(*shape.points))
+        first, *others = (f"{x - left} {y - top}" for x, y in shape.points)
+        alpha = round((1 - shape.opacity) * 255)
         self._event(
             layer, start, end,
-            f"{{\\an7\\pos({rect.x},{rect.y})\\1c{_color(rect.color)}\\1a&H{alpha:02X}&\\p1}}"
-            f"m 0 0 l {rect.w} 0 {rect.w} {rect.h} 0 {rect.h}{{\\p0}}",
+            f"{{\\an7\\pos({left},{top})\\1c{_color(shape.color)}\\1a&H{alpha:02X}&\\p1}}"
+            f"m {first} l {' '.join(others)}{{\\p0}}",
         )
 
+    def rect(self, layer: int, start: int, end: int, rect: Rect) -> None:
+        right, bottom = rect.x + rect.w, rect.y + rect.h
+        corners = ((rect.x, rect.y), (right, rect.y), (right, bottom), (rect.x, bottom))
+        self.polygon(layer, start, end, Polygon(corners, rect.color, rect.opacity))
+
     def text(self, layer: int, start: int, end: int, run: Run) -> None:
-        # libass drops spaces at the start of a line, so they become part of the position.
-        text = run.text.lstrip(" ")
-        x = run.x + self._metrics.measure(run.text[: len(run.text) - len(text)], run.size)
         y = run.baseline - self._metrics.win_ascent * run.size
-        if text.strip():
-            self._event(
-                layer, start, end,
-                f"{{\\an7\\pos({x:.2f},{y:.2f}){self._font}\\fs{self._line_height * run.size:.3f}"
-                f"\\1c{_color(run.color)}}}{escape_text(text)}",
-            )
+        self._event(
+            layer, start, end,
+            f"{{\\an7\\pos({run.x},{y:.2f}){self._font}\\fs{self._line_height * run.size:.3f}"
+            f"\\1c{_color(run.color)}}}{escape_text(run.text)}",
+        )
 
 
 def _document(style: HudStyle, lines: Iterable[str]) -> str:
@@ -114,25 +118,36 @@ def _document(style: HudStyle, lines: Iterable[str]) -> str:
 
 
 def build_ass(
-    timings: Sequence[CardTiming], style: HudStyle, font: FontChoice, undrawable: Collection[str] = frozenset()
+    timings: Sequence[CardTiming],
+    style: HudStyle,
+    font: FontChoice,
+    *,
+    show_prompt: bool = False,
+    undrawable: Collection[str] = frozenset(),
 ) -> str:
     """The subtitle document showing each card for its time. `undrawable` characters are left out."""
     metrics = load_metrics(font.path, font.index)
     writer = _Writer(metrics, font.family)
-    for card, start, end, badge in timings:
-        layout = layout_card(
-            card, style, metrics.measure, metrics.ascent, metrics.descent,
-            hold=badge is not None, undrawable=undrawable,
-        )
+    for card, start, end, badges in timings:
+        layouts = {
+            badge: layout_card(
+                card, style, metrics.measure, metrics.ascent, metrics.descent,
+                badge=badge, show_prompt=show_prompt, undrawable=undrawable,
+            )
+            for badge in [badge for badge, _, _ in badges] or [None]
+        }
+        layout = next(iter(layouts.values()))  # apart from the badge they are all the same
         for rect in layout.rects:
             writer.rect(0, start, end, rect)
         for item in layout.runs:
             writer.text(1, start, end, item)
-        if badge:
-            for rect in layout.badge_rects:
-                writer.rect(1, *badge, rect)
-            for item in layout.badge_runs:
-                writer.text(1, *badge, item)
+        for badge, *times in badges:
+            for rect in layouts[badge].badge_rects:
+                writer.rect(1, *times, rect)
+            for shape in layouts[badge].badge_polygons:
+                writer.polygon(1, *times, shape)
+            for item in layouts[badge].badge_runs:
+                writer.text(1, *times, item)
     return _document(style, writer.lines)
 
 

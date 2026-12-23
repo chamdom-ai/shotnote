@@ -22,10 +22,9 @@ from pathlib import Path
 from typing import BinaryIO, Iterable, Iterator
 
 from _common import ShotnoteError
-from hud import HOLD_LABEL, PROMPT_LABEL, TAG_SEPARATOR, FontChoice
+from hud import FontChoice, fixed_text
 
 FONT_SUFFIXES = (".ttf", ".otf", ".ttc", ".otc")
-_HUD_CHARACTERS = f"SHOT 0123456789/:.s–·…{PROMPT_LABEL}{HOLD_LABEL}{TAG_SEPARATOR}"
 
 
 def is_invisible(char: str) -> bool:
@@ -450,7 +449,7 @@ def _default_families(text: str, language: str, platform: str) -> list[str]:
 def _needed(text: str) -> set[str]:
     """Characters a text font should have: anything visible except emoji, symbols and unassigned codes."""
     return {
-        ch for ch in set(text) | set(_HUD_CHARACTERS)
+        ch for ch in set(text)
         if not is_invisible(ch) and unicodedata.category(ch) not in ("Cn", "Co", "Cs", "Mn", "So", "Sk")
     }
 
@@ -496,11 +495,11 @@ def _explicit(spec: str) -> FontChoice:
 
 
 def resolve_font(spec: str | None, text: str, language: str) -> FontChoice:
-    """The font named by --font, or the system's default Sans that covers `text` best."""
+    """The font named by --font, or the system's default Sans that covers `text` and the HUD's own words best."""
     if spec:
         return _explicit(spec)
 
-    needed = _needed(text)
+    needed = _needed(text + fixed_text(language))
     best: tuple[int, bool, Face] | None = None
 
     def consider(face: Face | None) -> bool:

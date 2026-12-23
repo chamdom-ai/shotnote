@@ -18,21 +18,37 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable, Collection, Iterable, NamedTuple, Sequence
+from typing import Callable, Collection, Mapping, NamedTuple, Sequence
 
 from _common import ShotnoteError
-from hud import HOLD_LABEL, PROMPT_LABEL, RGB, TAG_SEPARATOR, FontChoice, HudCard, HudStyle
+from hud import (
+    FREEZE_BADGE,
+    PROMPT_LABEL,
+    RGB,
+    TERM_SEPARATOR,
+    Badge,
+    FontChoice,
+    HudCard,
+    HudStyle,
+    HudTerm,
+    shown_text,
+    slow_badge,
+)
 
 Measure = Callable[[str, int], float]
 Settle = Callable[[str, "list[str]", int, float, Measure], "list[str]"]  # adjusts the breaks of wrapped text
 
 ELLIPSIS = "…"
 
-# Horizontal spacing, in units of the label size.
-_COLUMN_GAP = 0.8  # between shot label, timecode, tags and the FREEZE badge
-_LABEL_GAP = 0.55  # after PROMPT, and between the pause icon and FREEZE
+# Sizes in the bars, in units of the label size.
+_COLUMN_GAP = 0.8  # between shot label, timecode and badge
+_LABEL_GAP = 0.55  # after the TERMS and PROMPT labels, and between a badge's icon and its text
 _ICON_HEIGHT = 0.72
-_ICON_BAR = 0.2
+_PAUSE_BAR = 0.2
+_PLAY_WIDTH = 0.62
+
+# The top bar keeps room for the wider of these, so its text stays put when a badge appears.
+_WIDEST_BADGES = (FREEZE_BADGE, slow_badge(0.88))
 
 # --- Layout -----------------------------------------------------------------------------------
 
@@ -46,8 +62,14 @@ class Rect(NamedTuple):
     opacity: float
 
 
+class Polygon(NamedTuple):
+    points: tuple[tuple[int, int], ...]  # pixel edges, from the top left of the frame
+    color: RGB
+    opacity: float
+
+
 class Run(NamedTuple):
-    text: str
+    text: str  # never starts or ends with a space
     x: int
     baseline: int  # from the top of the frame
     size: int  # em size in pixels
@@ -58,8 +80,9 @@ class Run(NamedTuple):
 class Layout:
     rects: tuple[Rect, ...]
     runs: tuple[Run, ...]
-    # The FREEZE badge, painted over the rest while a frame is held. Empty unless laid out with hold=True.
+    # Painted over the rest while a study video holds or slows the shot. Empty without a badge.
     badge_rects: tuple[Rect, ...] = ()
+    badge_polygons: tuple[Polygon, ...] = ()
     badge_runs: tuple[Run, ...] = ()
 
 
@@ -170,14 +193,20 @@ def _wrap(text: str, size: int, width: float, max_lines: int, measure: Measure) 
     return lines, ""
 
 
-def _balance(text: str, lines: list[str], size: int, width: float, measure: Measure) -> list[str]:
+def _balance(
+    text: str, lines: list[str], size: int, width: float, measure: Measure, names: Collection[str] = ()
+) -> list[str]:
     """Move the breaks of a wrapped paragraph so that its lines come out similar in length.
 
-    The number of lines stays the same. Korean words are split only where that number requires it,
-    and terms in parentheses are kept whole unless the lines would get too uneven.
+    The number of lines stays the same. Korean words are split only where that number requires it.
+    What stands in parentheses and the given names are kept whole unless the lines would get too uneven.
     """
     if len(lines) < 2:
         return lines
+    inside_names: set[int] = set()  # offsets in the text
+    for name in names:
+        for found in re.finditer(re.escape(name), text, re.IGNORECASE):
+            inside_names.update(range(found.start() + 1, found.end()))
     split_word = (len(lines) + 1) * width**2  # outweighs any difference in line lengths
     # Weighed so that keeping terms whole never leaves a line shorter than about 55% of the longest.
     split_term = (0.4 * measure(text, size) / len(lines)) ** 2
@@ -194,8 +223,9 @@ def _balance(text: str, lines: list[str], size: int, width: float, measure: Meas
         starts.append(ends[-1] if ink == piece else starts[-1] + measure(piece, size))
 
     clusters = _clusters(text)
-    start = depth = 0
+    start = depth = offset = 0
     for end in range(1, len(clusters) + 1):
+        offset += len(clusters[end - 1])
         kind = _break(clusters[end - 1], clusters[end]) if end < len(clusters) else _FREELY
         if kind == _NEVER:
             continue
@@ -205,7 +235,8 @@ def _balance(text: str, lines: list[str], size: int, width: float, measure: Meas
                 add(cluster, split_word)
             word = word[-1:]
         depth += sum((c in "(（") - (c in ")）") for c in word)
-        add("".join(word), split_word if kind == _INSIDE_WORD else split_term if depth > 0 else 0.0)
+        inside_term = depth > 0 or offset in inside_names
+        add("".join(word), split_word if kind == _INSIDE_WORD else split_term if inside_term else 0.0)
 
     # The cheapest way to put the first n pieces on the lines so far: {n: (cost, where the lines end)}
     layouts: dict[int, tuple[float, tuple[int, ...]]] = {0: (0.0, ())}
@@ -262,6 +293,136 @@ def _shorten(text: str, size: int, width: float, measure: Measure, ellipsis: str
     return cut(_largest(0, len(clusters), lambda count: measure(cut(count), size) <= width))
 
 
+class _Segment(NamedTuple):
+    text: str
+    color: RGB
+
+
+class _Type:
+    """Measures and fits text for one style and font."""
+
+    def __init__(self, style: HudStyle, measure: Measure, ascent: float, descent: float, ellipsis: str):
+        self.measure = measure
+        self._scale, self._ascent, self._descent, self._ellipsis = style.min_text_scale, ascent, descent, ellipsis
+
+    def sizes(self, size: int) -> range:
+        """The sizes text may shrink through, largest first."""
+        return range(size, math.ceil(size * self._scale) - 1, -1)
+
+    def advance(self, text: str, size: int) -> int:
+        return math.ceil(self.measure(text, size))
+
+    def above(self, size: int) -> int:
+        return math.ceil(self._ascent * size - 0.05)  # font metrics carry rounding noise
+
+    def below(self, size: int) -> int:
+        return math.ceil(self._descent * size - 0.05)
+
+    def height(self, size: int) -> int:
+        return self.above(size) + self.below(size)
+
+    def shorten(self, text: str, size: int, room: float) -> str:
+        return _shorten(text, size, room, self.measure, self._ellipsis)
+
+    def paragraph(self, text: str, size: int, room: int, max_lines: int, settle: Settle) -> tuple[list[str], int]:
+        """Lines and size of a text that shrinks, and is cut in the end, to stay within max_lines."""
+        for smaller in self.sizes(size):
+            lines, tail = _wrap(text, smaller, room, max_lines, self.measure)
+            if not tail:
+                return settle(text, lines, smaller, room, self.measure), smaller
+        return [*lines[:-1], self.shorten(tail, smaller, room)], smaller
+
+    def place(self, segments: Sequence[_Segment], x: int, baseline: int, size: int) -> list[Run]:
+        """Set differently coloured pieces of one line side by side."""
+        runs = []
+        for text, color in segments:
+            if ink := text.strip():
+                indent = text[: text.index(ink)]
+                runs.append(Run(ink, x + int(self.measure(indent, size)), baseline, size, color))
+            x += self.advance(text, size)
+        return runs
+
+
+def _fit_terms(
+    terms: Sequence[HudTerm], separator: str, room: int, max_lines: int, style: HudStyle, type_: _Type
+) -> tuple[list[list[_Segment]], int]:
+    """Lines and size of as many of the terms as fit. The first one is always there.
+
+    Lines end between terms. Shrinking comes before breaking a term over two lines, and that comes
+    before leaving out the last one.
+    """
+
+    def width(line: Sequence[_Segment], size: int) -> int:
+        return sum(type_.advance(segment.text, size) for segment in line)
+
+    def broken(term: HudTerm, size: int) -> tuple[list[list[_Segment]], bool]:
+        """One term over several lines, and whether all of it is there."""
+        text = term.text
+        lines, tail = _wrap(text, size, room, max_lines, type_.measure)
+        if not tail:
+            lines = _balance(text, lines, size, room, type_.measure)
+        out, start = [], 0
+        for number, line in enumerate(lines, 1):
+            start = text.index(line, start)
+            shown = type_.shorten(tail, size, room) if tail and number == len(lines) else line
+            named = max(0, len(term.head) - start)
+            parts = (_Segment(shown[:named], style.term_color), _Segment(shown[named:], style.muted_color))
+            out.append([part for part in parts if part.text])
+            start += len(line)
+        return out, not tail
+
+    def flow(shown: Sequence[HudTerm], size: int, may_break: bool) -> list[list[_Segment]] | None:
+        lines: list[list[_Segment]] = []
+        for term in shown:
+            whole = [_Segment(term.head, style.term_color)]
+            if term.detail:
+                whole.append(_Segment(term.detail, style.muted_color))
+            joined = [*lines[-1], _Segment(separator, style.muted_color), *whole] if lines else whole
+            if width(joined, size) <= room:
+                lines[-1:] = [joined]
+            elif width(whole, size) <= room:
+                lines.append(whole)
+            else:
+                pieces, complete = broken(term, size) if may_break else ([], False)
+                if not complete:
+                    return None
+                lines += pieces
+            if len(lines) > max_lines:
+                return None
+        return lines
+
+    sizes = type_.sizes(style.size_term)
+    for count in range(len(terms), 0, -1):
+        for may_break in (False, True):
+            for size in sizes:
+                lines = flow(terms[:count], size, may_break)
+                if lines is not None:
+                    return lines, size
+    return broken(terms[0], sizes[-1])[0], sizes[-1]
+
+
+def _badge_width(badge: Badge, size: int, type_: _Type) -> int:
+    icon = 3 * round(size * _PAUSE_BAR) if badge.kind == "freeze" else round(size * _PLAY_WIDTH)
+    return icon + round(size * _LABEL_GAP) + type_.advance(badge.label, size)
+
+
+def _draw_badge(
+    badge: Badge, right: int, baseline: int, size: int, color: RGB, type_: _Type
+) -> tuple[tuple[Rect, ...], tuple[Polygon, ...], tuple[Run, ...]]:
+    x = right - _badge_width(badge, size, type_)
+    half = round(size * _ICON_HEIGHT / 2)
+    top = baseline - 2 * half
+    rects: tuple[Rect, ...] = ()
+    polygons: tuple[Polygon, ...] = ()
+    if badge.kind == "freeze":
+        bar = round(size * _PAUSE_BAR)
+        rects = tuple(Rect(at, top, bar, 2 * half, color, 1.0) for at in (x, x + 2 * bar))
+    else:
+        tip = (x + round(size * _PLAY_WIDTH), top + half)
+        polygons = (Polygon(((x, top), tip, (x, baseline)), color, 1.0),)
+    return rects, polygons, (Run(badge.label, right - type_.advance(badge.label, size), baseline, size, color),)
+
+
 def layout_card(
     card: HudCard,
     style: HudStyle,
@@ -269,141 +430,101 @@ def layout_card(
     ascent: float,
     descent: float,
     *,
-    hold: bool = False,
+    badge: Badge | None = None,
+    show_prompt: bool = False,
     undrawable: Collection[str] = frozenset(),
 ) -> Layout:
     """Place everything one card shows.
 
     `measure(text, size)` is the advance width in pixels at an em size in pixels; `ascent` and
     `descent` are the font's, as positive fractions of the em. Characters in `undrawable` are left out.
-    With `hold` the top bar keeps room for the FREEZE badge, returned apart from the rest so that
-    the same layout serves the shot with and without it.
+    The badge comes apart from the rest, and nothing else depends on it.
     """
-    left = style.margin_x
-    width = style.width - 2 * left
-    ellipsis = "..." if ELLIPSIS in undrawable else ELLIPSIS
-
-    def sizes(size: int) -> range:
-        return range(size, math.ceil(size * style.min_text_scale) - 1, -1)
-
-    def advance(text: str, size: int) -> int:
-        return math.ceil(measure(text, size))
-
-    def above(size: int) -> int:
-        return math.ceil(ascent * size - 0.05)  # font metrics carry rounding noise
-
-    def below(size: int) -> int:
-        return math.ceil(descent * size - 0.05)
-
-    def paragraph(text: str, size: int, room: int, max_lines: int, settle: Settle) -> tuple[list[str], int]:
-        for smaller in sizes(size):
-            lines, tail = _wrap(text, smaller, room, max_lines, measure)
-            if not tail:
-                return settle(text, lines, smaller, room, measure), smaller
-        return [*lines[:-1], _shorten(tail, smaller, room, measure, ellipsis)], smaller
+    type_ = _Type(style, measure, ascent, descent, "..." if ELLIPSIS in undrawable else ELLIPSIS)
+    left, right = style.margin_x, style.width - style.margin_x
 
     # Top bar
-    shot_label = card.shot_label
-    time_label = _without(card.time_label, undrawable)
-    separator = _without(TAG_SEPARATOR, undrawable)
-    tags = [tag for tag in (_clean(t, undrawable) for t in card.tags) if tag]
-    pieces = [(tag, style.tag_color) for tag in tags]
-    for at in range(len(pieces) - 1, 0, -1):
-        pieces.insert(at, (separator, style.muted_color))
+    shot_label, time_label = card.shot_label, _without(card.time_label, undrawable)
+    for size in type_.sizes(style.size_label):
+        gap = round(size * _COLUMN_GAP)
+        time_x = left + type_.advance(shot_label, size) + gap
+        room = right - max(_badge_width(b, size, type_) for b in _WIDEST_BADGES) - gap - time_x
+        if type_.advance(time_label, size) <= room:
+            break
+    else:
+        time_label = type_.shorten(time_label, size, room)
+    baseline = style.pad_y + type_.above(size)
+    runs = [
+        Run(shot_label, left, baseline, size, style.accent_color),
+        Run(time_label, time_x, baseline, size, style.muted_color),
+    ]
+    top_bar = Rect(0, 0, style.width, baseline + type_.below(size) + style.pad_y, style.bar_color, style.bar_opacity)
+    badge_shapes: tuple = ((), (), ())
+    if badge:
+        shown = Badge(badge.kind, _without(badge.label, undrawable))
+        badge_shapes = _draw_badge(shown, right, baseline, size, style.accent_color, type_)
 
-    def gap(size: int) -> int:
-        return round(size * _COLUMN_GAP)
+    # Bottom bar: sections of rows of runs, placed from 0 and then moved down to the edge of the frame
+    cleaned = (HudTerm(*(_clean(text, undrawable) for text in (t.tag, t.name, t.meaning))) for t in card.terms)
+    terms = [term for term in cleaned if term.head]
+    keywords = _clean(card.prompt_keywords, undrawable) if show_prompt else ""
+    section_gap = 2 * style.line_gap
+    free = style.height - top_bar.h - 2 * style.pad_y
 
-    def badge_width(size: int) -> int:
-        return 3 * round(size * _ICON_BAR) + round(size * _LABEL_GAP) + advance(HOLD_LABEL, size)
+    def lines_left(size: int, most: int) -> int:
+        """How many lines the frame still has the height for. Only tiny frames run out."""
+        return max(0, min(most, (free + style.line_gap) // (type_.height(size) + style.line_gap)))
 
-    def head_room(size: int) -> int:
-        """Where the first row has to end: the right margin, or the badge."""
-        return width - (badge_width(size) + gap(size) if hold else 0)
+    def height(rows: list[list[Run]]) -> int:
+        """What rows take from `free`, the gap before the next section included."""
+        lines = sum(max(type_.height(run.size) for run in row) for row in rows)
+        return lines + style.line_gap * (len(rows) - 1) + section_gap if rows else 0
 
-    def tags_x(size: int) -> int:
-        return left + advance(shot_label, size) + gap(size) + advance(time_label, size) + gap(size)
+    def after(label: str) -> int:
+        return left + type_.advance(label, style.size_label) + round(style.size_label * _LABEL_GAP) if label else left
 
-    def tags_width(size: int) -> int:
-        return sum(advance(text, size) for text, _ in pieces)
+    def labelled(label: str, rows: list[list[Run]]) -> list[list[Run]]:
+        if label:
+            rows[0].insert(0, Run(label, left, 0, style.size_label, style.accent_color))
+        return rows
 
-    label_size, tag_size = style.size_label, style.size_tag
-    one_row = not pieces or tags_x(label_size) - left + tags_width(tag_size) <= head_room(label_size)
-    if not one_row or not pieces:
-        for label_size in sizes(style.size_label):
-            if tags_x(label_size) - left - gap(label_size) <= head_room(label_size):
-                break
-        else:
-            used = advance(shot_label, label_size) + gap(label_size)
-            time_label = _shorten(time_label, label_size, head_room(label_size) - used, measure, ellipsis)
-    if not one_row:
-        for tag_size in sizes(style.size_tag):
-            if tags_width(tag_size) <= width:
-                break
-        else:
-            # Cut inside the last tag that has room for some of its letters and the ellipsis.
-            for last in range(len(pieces) - 1, -1, -2):
-                text, color = pieces[last]
-                room = width - sum(advance(t, tag_size) for t, _ in pieces[:last])
-                text = _shorten(text, tag_size, room, measure, ellipsis)
-                if text != ellipsis:
-                    break
-            pieces = [*pieces[:last], (text, color)]
-
-    runs: list[Run] = []
-    y = style.pad_y
-    first_row_sizes = (label_size, tag_size) if one_row and pieces else (label_size,)
-    baseline = y + max(map(above, first_row_sizes))
-    runs.append(Run(shot_label, left, baseline, label_size, style.accent_color))
-    time_x = left + advance(shot_label, label_size) + gap(label_size)
-    runs.append(Run(time_label, time_x, baseline, label_size, style.muted_color))
-
-    badge_rects: list[Rect] = []
-    badge_runs: list[Run] = []
-    if hold:
-        bar, icon_height = round(label_size * _ICON_BAR), round(label_size * _ICON_HEIGHT)
-        x = left + width - badge_width(label_size)
-        for bar_x in (x, x + 2 * bar):
-            badge_rects.append(Rect(bar_x, baseline - icon_height, bar, icon_height, style.accent_color, 1.0))
-        text_x = x + 3 * bar + round(label_size * _LABEL_GAP)
-        badge_runs.append(Run(HOLD_LABEL, text_x, baseline, label_size, style.accent_color))
-
-    y = baseline + max(map(below, first_row_sizes))
-    x = tags_x(label_size)
-    if not one_row:
-        x = left
-        baseline = y + style.line_gap + above(tag_size)
-        y = baseline + below(tag_size)
-    for text, color in pieces:
-        runs.append(Run(text, x, baseline, tag_size, color))
-        x += advance(text, tag_size)
-    top_bar = Rect(0, 0, style.width, y + style.pad_y, style.bar_color, style.bar_opacity)
-
-    # Bottom bar, laid out from 0 and then moved down to the edge of the frame
-    body, body_size = paragraph(
-        _clean(card.explanation, undrawable), style.size_body, width, style.max_body_lines, _balance
+    labelled_size = max(style.size_label, style.size_term, style.size_prompt)
+    kept_for_terms = type_.height(labelled_size) + section_gap if terms else 0
+    free -= kept_for_terms
+    names = {name for term in terms for name in (term.head, term.tag)}
+    body, size = type_.paragraph(
+        _clean(card.explanation, undrawable), style.size_body, right - left,
+        max(1, lines_left(style.size_body, style.max_body_lines)), functools.partial(_balance, names=names),
     )
-    prompt_x = left + advance(PROMPT_LABEL, style.size_label) + round(style.size_label * _LABEL_GAP)
-    prompt, prompt_size = paragraph(
-        _clean(card.prompt_keywords, undrawable), style.size_prompt, left + width - prompt_x, style.max_prompt_lines,
-        _keep_company,
-    )
-    rows = [[Run(line, left, 0, body_size, style.text_color)] for line in body]
-    rows += [[Run(line, prompt_x, 0, prompt_size, style.prompt_color)] for line in prompt]
-    if prompt:
-        rows[len(body)].insert(0, Run(PROMPT_LABEL, left, 0, style.size_label, style.accent_color))
+    sections = [[[Run(line, left, 0, size, style.text_color)] for line in body]]
+    free += kept_for_terms - height(sections[-1])
+
+    if terms:
+        label = _clean(card.term_label, undrawable)
+        x, max_lines = after(label), max(1, lines_left(labelled_size, style.max_term_lines))
+        lines, size = _fit_terms(terms, _without(TERM_SEPARATOR, undrawable), right - x, max_lines, style, type_)
+        sections.append(labelled(label, [type_.place(line, x, 0, size) for line in lines]))
+        free -= height(sections[-1])
+
+    if keywords and (max_lines := lines_left(labelled_size, style.max_prompt_lines)):
+        x = after(PROMPT_LABEL)
+        prompt, size = type_.paragraph(keywords, style.size_prompt, right - x, max_lines, _keep_company)
+        sections.append(labelled(PROMPT_LABEL, [[Run(line, x, 0, size, style.prompt_color)] for line in prompt]))
+
     placed: list[Run] = []
     y = style.pad_y
-    for row in rows:
-        baseline = y + max(above(run.size) for run in row)
-        placed += [run._replace(baseline=baseline) for run in row]
-        y = baseline + max(below(run.size) for run in row) + style.line_gap
-    bar_height = y - (style.line_gap if rows else 0) + style.pad_y
+    for rows in filter(None, sections):
+        for row in rows:
+            baseline = y + max(type_.above(run.size) for run in row)
+            placed += [run._replace(baseline=baseline) for run in row]
+            y = baseline + max(type_.below(run.size) for run in row) + style.line_gap
+        y += section_gap - style.line_gap
+    bar_height = y - (section_gap if placed else 0) + style.pad_y
     bar_y = style.height - bar_height
     runs += [run._replace(baseline=run.baseline + bar_y) for run in placed]
     bottom_bar = Rect(0, bar_y, style.width, bar_height, style.bar_color, style.bar_opacity)
 
-    return Layout((top_bar, bottom_bar), tuple(runs), tuple(badge_rects), tuple(badge_runs))
+    return Layout((top_bar, bottom_bar), tuple(runs), *badge_shapes)
 
 
 # --- Backends ---------------------------------------------------------------------------------
@@ -473,6 +594,10 @@ def _frameworks() -> SimpleNamespace:
             "CGBitmapContextCreateImage": (ref, ref),
             "CGContextClearRect": (None, ref, _CGRect),
             "CGContextFillRect": (None, ref, _CGRect),
+            "CGContextMoveToPoint": (None, ref, real, real),
+            "CGContextAddLineToPoint": (None, ref, real, real),
+            "CGContextClosePath": (None, ref),
+            "CGContextFillPath": (None, ref),
             "CGContextSetFillColorSpace": (None, ref, ref),
             "CGContextSetFillColor": (None, ref, ctypes.POINTER(real)),
             "CGContextSetShouldAntialias": (None, ref, flag),
@@ -688,6 +813,16 @@ class _CoreText:
         # CoreGraphics counts y up from the bottom edge.
         self._mac.CGContextFillRect(self._context, _CGRect(rect.x, self._height - rect.y - rect.h, rect.w, rect.h))
 
+    def fill_polygon(self, polygon: Polygon) -> None:
+        mac = self._mac
+        self._set_color(polygon.color, polygon.opacity)
+        first, *others = polygon.points
+        mac.CGContextMoveToPoint(self._context, first[0], self._height - first[1])
+        for x, y in others:
+            mac.CGContextAddLineToPoint(self._context, x, self._height - y)
+        mac.CGContextClosePath(self._context)
+        mac.CGContextFillPath(self._context)
+
     def write(self, run: Run) -> None:
         mac = self._mac
         self._set_color(run.color, 1.0)
@@ -772,6 +907,18 @@ class _Pillow:
         box = (rect.x, rect.y, rect.x + rect.w, rect.y + rect.h)
         self._canvas.paste((*rect.color, round(rect.opacity * 255)), box)
 
+    def fill_polygon(self, polygon: Polygon) -> None:
+        # ImageDraw does not smooth edges, so draw the shape larger and shrink it.
+        scale, points = 8, polygon.points
+        left, top = (min(point[axis] for point in points) for axis in (0, 1))
+        width, height = (max(point[axis] for point in points) - low for axis, low in ((0, left), (1, top)))
+        mask = self._image_module.new("L", (width * scale, height * scale))
+        outline = [((x - left) * scale, (y - top) * scale) for x, y in points]
+        self._draw_module.Draw(mask).polygon(outline, fill=round(polygon.opacity * 255))
+        shape = self._image_module.new("RGBA", (width, height), (*polygon.color, 0))
+        shape.putalpha(mask.reduce(scale))
+        self._canvas.alpha_composite(shape, (left, top))
+
     def write(self, run: Run) -> None:
         font = self._font(run.size)
         left, top, right, bottom = font.getbbox(run.text, anchor="ls")
@@ -838,23 +985,25 @@ def render_cards(
     out_dir: str | os.PathLike[str],
     *,
     backend: str = "auto",
-    hold_for: Iterable[int] = (),
+    badges: Mapping[int, Badge] = {},
+    show_prompt: bool = False,
 ) -> dict:
-    """Draw every card as out_dir/hud_NNNN.png, plus hud_NNNN_hold.png for the numbers in hold_for and blank.png.
+    """Draw every card as out_dir/hud_NNNN.png, and blank.png.
 
+    A card whose number is in `badges` also gets hud_NNNN_<kind>.png, the same picture with that badge.
     The images are RGBA with straight alpha, the size of the frame, transparent outside the bars.
-    Returns {"backend", "cards": {number: Path}, "holds": {number: Path}, "blank": Path, "missing": str}, where
+    Returns {"backend", "cards": {number: Path}, "badged": {number: Path}, "blank": Path, "missing": str}, where
     "missing" lists the characters no font could draw; they are left out of the images.
     """
     name = _pick_backend(backend)
-    out_dir, hold_for = Path(out_dir), frozenset(hold_for)
+    out_dir = Path(out_dir)
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise ShotnoteError(f"cannot create the folder {out_dir}: {exc.strerror or exc}") from exc
 
     images: dict[int, Path] = {}
-    holds: dict[int, Path] = {}
+    badged: dict[int, Path] = {}
     blank = out_dir / "blank.png"
     missing: dict[str, None] = {}  # in order of appearance
     canvas = _BACKENDS[name](font, style)
@@ -863,14 +1012,11 @@ def render_cards(
         canvas.clear()
         canvas.save(blank)
         for card in cards:
-            shown = (
-                card.shot_label, card.time_label, TAG_SEPARATOR, *card.tags,
-                card.explanation, PROMPT_LABEL, card.prompt_keywords,
-            )
-            missing.update(dict.fromkeys(canvas.undrawable(_clean(" ".join(shown)))))
+            badge = badges.get(card.number)
+            missing.update(dict.fromkeys(canvas.undrawable(_clean(shown_text(card, badge, show_prompt=show_prompt)))))
             layout = layout_card(
                 card, style, canvas.measure, canvas.ascent, canvas.descent,
-                hold=card.number in hold_for, undrawable=undrawable | missing.keys(),
+                badge=badge, show_prompt=show_prompt, undrawable=undrawable | missing.keys(),
             )
             canvas.clear()
             for rect in layout.rects:
@@ -879,13 +1025,15 @@ def render_cards(
                 canvas.write(run)
             images[card.number] = out_dir / f"hud_{card.number:04d}.png"
             canvas.save(images[card.number])
-            if card.number in hold_for:
+            if badge:
                 for rect in layout.badge_rects:
                     canvas.fill(rect)
+                for polygon in layout.badge_polygons:
+                    canvas.fill_polygon(polygon)
                 for run in layout.badge_runs:
                     canvas.write(run)
-                holds[card.number] = out_dir / f"hud_{card.number:04d}_hold.png"
-                canvas.save(holds[card.number])
+                badged[card.number] = out_dir / f"hud_{card.number:04d}_{badge.kind}.png"
+                canvas.save(badged[card.number])
     finally:
         canvas.close()
-    return {"backend": name, "cards": images, "holds": holds, "blank": blank, "missing": "".join(missing)}
+    return {"backend": name, "cards": images, "badged": badged, "blank": blank, "missing": "".join(missing)}

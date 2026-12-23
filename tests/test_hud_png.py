@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import functools
 import itertools
 import math
 import os
@@ -16,9 +17,18 @@ from unittest import mock
 import helpers  # noqa: F401  (puts the scripts on sys.path)
 
 import hud_png
-from _common import ShotnoteError, display_width
-from hud import HOLD_LABEL, PROMPT_LABEL, FontChoice, HudCard, make_style
-from validate_annotations import EXPLANATION_MAX_COLUMNS, PROMPT_MAX_CHARS
+import sample_annotations
+from _common import (
+    EXPLANATION_MAX_COLUMNS,
+    PROMPT_MAX_CHARS,
+    TAG_MAX_CHARS,
+    TERM_MEANING_MAX_COLUMNS,
+    TERM_NAME_MAX_COLUMNS,
+    ShotnoteError,
+    display_width,
+    load_taxonomy,
+)
+from hud import FREEZE_BADGE, PROMPT_LABEL, Badge, FontChoice, HudCard, HudTerm, build_cards, make_style, slow_badge
 
 KOREAN_FONT_FILES = (
     "/System/Library/Fonts/AppleSDGothicNeo.ttc",
@@ -48,7 +58,19 @@ JAPANESE_FONT_FILES = (
 )
 JAPANESE_FONT = next((Path(p) for p in JAPANESE_FONT_FILES if Path(p).is_file()), None)
 
-TAGS = ("Low Angle", "Dolly-In", "Hard Cut")
+TERMS = (
+    HudTerm("Low Angle", "로우 앵글", "카메라를 낮춰 올려다보는 구도"),
+    HudTerm("Dolly-In", "달리 인", "카메라가 통째로 다가가는 움직임"),
+    HudTerm("Hard Cut", "하드 컷", "효과 없이 바로 넘어가는 편집"),
+)
+ENGLISH_TERMS = (
+    HudTerm("Low Angle", meaning="camera looks up at the subject"),
+    HudTerm("Dolly-In", meaning="the whole camera moves closer"),
+    HudTerm("Hard Cut", meaning="straight jump to the next shot"),
+)
+LONGEST_TERM = HudTerm(
+    "Over-the-Shoulder Shot With Shallow Focu", "어깨너머로 바라본 얕은 심도숏", "한 사람의 어깨 너머로 맞은편 상대를 보여 주는 화면"
+)
 KOREAN = "로우 앵글(Low Angle)로 천천히 다가가 인물이 크고 위압적으로 느껴지게 한다."
 ENGLISH = "The camera looks up from below, so the character feels bigger and more threatening."
 JAPANESE = "カメラが下から人物を見上げ、ゆっくり近づく。"
@@ -56,7 +78,9 @@ PROMPT = "low-angle dolly-in, golden hour rim light, 35mm"
 LONG_KOREAN = "로우 앵글로 천천히 다가가 인물이 크고 위압적으로 느껴지게 하며 뒤쪽 창에서 들어오는 빛이 윤곽을 살려 " * 2
 LONG_PROMPT = "low-angle slow dolly-in, golden hour rim light, 35mm anamorphic lens, shallow depth of field, " * 2
 TOKEN = "x" * 80
-FRAMES = ((1280, 720), (1920, 1080), (2560, 1440), (640, 360), (720, 1280), (960, 2000))
+FRAMES = ((1280, 720), (1920, 1080), (2560, 1440), (1440, 1080), (640, 360), (720, 1280), (960, 2000))
+TINY_FRAMES = ((426, 240), (320, 180), (256, 144), (144, 256))
+BADGES = (None, FREEZE_BADGE, slow_badge(0.5), slow_badge(0.25))
 ALL_FRAMES = (*FRAMES, (1080, 1080), (1908, 1080), (1888, 1072), (1912, 1080))
 
 # The longest texts the validator accepts, as (explanation, prompt).
@@ -92,8 +116,14 @@ FULL_LENGTH = {
 }
 
 
-def card(explanation=KOREAN, prompt=PROMPT, tags=TAGS, number=1, total=12) -> HudCard:
-    return HudCard(number, total, 7.0, 7.8, tuple(tags), explanation, prompt)
+def card(explanation=KOREAN, prompt=PROMPT, terms=TERMS, number=1, total=12, label="용어") -> HudCard:
+    tags = tuple(term.tag for term in terms)
+    return HudCard(number, total, 7.0, 7.8, tags, explanation, prompt, terms=tuple(terms), term_label=label)
+
+
+def sample_cards(language: str) -> list[HudCard]:
+    shots = [{"shot_id": n, "start": 2.0 * n, "end": 2.0 * n + 1.5} for n in range(1, len(sample_annotations.SHOTS) + 1)]
+    return build_cards(sample_annotations.build({"shots": shots}, language), load_taxonomy())
 
 
 # Greedy wrapping left the last word of this one alone on a third line.
@@ -106,6 +136,7 @@ ORPHAN = (
 # --- Layout -----------------------------------------------------------------------------------
 
 
+@functools.lru_cache(maxsize=None)
 def columns(text: str, size: int) -> float:
     """A stand-in font: every column is half an em wide."""
     return display_width(text) * size / 2
@@ -119,6 +150,20 @@ def lines_in(layout: hud_png.Layout, color) -> list[hud_png.Run]:
     return [run for run in layout.runs if run.color == color]
 
 
+def term_lines(layout: hud_png.Layout) -> list[str]:
+    """What each line of terms reads, without spaces: `lines_in` cannot tell the parentheses from the timecode."""
+    style = make_style(layout.rects[1].w, layout.rects[1].y + layout.rects[1].h)
+    rows: dict[int, str] = {}
+    for run in layout.runs:
+        if run.baseline > layout.rects[0].h and run.color in (style.term_color, style.muted_color):
+            rows[run.baseline] = rows.get(run.baseline, "") + run.text.replace(" ", "")
+    return list(rows.values())
+
+
+def reads(*terms: HudTerm) -> str:
+    return "·".join(term.text for term in terms).replace(" ", "")
+
+
 class LayoutTests(unittest.TestCase):
     style = make_style(1280, 720)
 
@@ -126,24 +171,184 @@ class LayoutTests(unittest.TestCase):
         layout = lay_out(card(explanation), width, height)
         return [run.text for run in lines_in(layout, self.style.text_color)]
 
-    def test_nothing_leaves_the_margins_or_the_bars(self):
-        texts = ((KOREAN, PROMPT), (LONG_KOREAN, LONG_PROMPT), (TOKEN, TOKEN), (JAPANESE * 4, PROMPT), ("a", "b"))
-        tag_sets = (TAGS, ("Over-the-Shoulder Shot", "Shallow Depth of Field", "Match Cut"), ("W" * 40, "M" * 40, "X" * 40))
-        for (width, height), (explanation, prompt), tags, hold in itertools.product(
-            (*FRAMES, (320, 180)), texts, tag_sets, (False, True)
+    def assert_tidy(self, layout: hud_png.Layout, width: int, height: int, measure=columns, ascent=0.9, descent=0.3):
+        """Everything is inside the margins and inside its bar, and no two pieces of text touch."""
+        style = make_style(width, height)
+        top, bottom = layout.rects
+        self.assertEqual((top.y, bottom.y + bottom.h), (0, height))
+        self.assertLess(top.h, bottom.y)
+        boxes = []
+        for run in layout.runs + layout.badge_runs:
+            self.assertEqual(run.text, run.text.strip())
+            self.assertTrue(run.text)
+            end = run.x + measure(run.text, run.size)
+            box = (run.x, run.baseline - ascent * run.size, end, run.baseline + descent * run.size)
+            boxes.append(box)
+            bar = top if run.baseline <= top.h else bottom
+            self.assertGreaterEqual(box[0], style.margin_x)
+            self.assertLessEqual(box[2], width - style.margin_x + 1)
+            self.assertGreaterEqual(box[1], bar.y + style.pad_y - 1)
+            self.assertLessEqual(box[3], bar.y + bar.h - style.pad_y + 1)
+        for shape in layout.badge_rects:
+            boxes.append((shape.x, shape.y, shape.x + shape.w, shape.y + shape.h))
+        for shape in layout.badge_polygons:
+            xs, ys = zip(*shape.points)
+            boxes.append((min(xs), min(ys), max(xs), max(ys)))
+        for one, other in itertools.combinations(boxes, 2):
+            apart = min(one[2], other[2]) - max(one[0], other[0]) <= 1 or min(one[3], other[3]) - max(one[1], other[1]) <= 1
+            self.assertTrue(apart, (one, other))
+
+    def test_nothing_overlaps_or_leaves_the_margins_and_bars(self):
+        wide = tuple(HudTerm(letter * 40, letter * 30, letter * 50) for letter in "WMX")
+        cards = (
+            card(),
+            card(ENGLISH, PROMPT, ENGLISH_TERMS, label="TERMS"),
+            card(LONG_KOREAN, LONG_PROMPT, (LONGEST_TERM,) * 3),
+            card(TOKEN, TOKEN, wide),
+            card(JAPANESE * 4, LONG_PROMPT, ()),
+            card("a", "b", (HudTerm("c"),)),
+        )
+        for (width, height), a_card, show_prompt in itertools.product((*FRAMES, *TINY_FRAMES), cards, (False, True)):
+            with self.subTest(frame=(width, height), text=a_card.explanation[:10], prompt=show_prompt):
+                for badge in (FREEZE_BADGE, slow_badge(0.25)):
+                    self.assert_tidy(lay_out(a_card, width, height, badge=badge, show_prompt=show_prompt), width, height)
+
+    def test_the_top_bar_names_the_shot_and_its_time_only(self):
+        for width, height in ALL_FRAMES:
+            with self.subTest(frame=(width, height)):
+                layout = lay_out(card(), width, height)
+                shown = [run.text for run in layout.runs if run.baseline < layout.rects[0].h]
+                self.assertEqual(shown, ["SHOT 01/12", "00:07.00 – 00:07.80 · 0.80s"])
+
+    def test_the_badge_never_moves_anything_else(self):
+        long_time = HudCard(118, 120, 3599.0, 3612.4, (), KOREAN, PROMPT, hours=True, terms=TERMS, term_label="용어")
+        for (width, height), a_card, show_prompt in itertools.product(
+            (*ALL_FRAMES, *TINY_FRAMES), (card(), long_time), (False, True)
         ):
-            with self.subTest(frame=(width, height), text=explanation[:10], tags=tags[0], hold=hold):
-                style = make_style(width, height)
-                layout = lay_out(card(explanation, prompt, tags), width, height, hold=hold)
-                top, bottom = layout.rects
-                self.assertEqual((top.y, bottom.y + bottom.h), (0, height))
-                self.assertLess(top.h, bottom.y)
-                for run in layout.runs + layout.badge_runs:
-                    self.assertGreaterEqual(run.x, style.margin_x)
-                    self.assertLessEqual(run.x + columns(run.text, run.size), width - style.margin_x + 1)
-                    bar = top if run.baseline <= top.h else bottom
-                    self.assertGreaterEqual(run.baseline - 0.9 * run.size, bar.y + style.pad_y - 1)
-                    self.assertLessEqual(run.baseline + 0.3 * run.size, bar.y + bar.h - style.pad_y + 1)
+            plain = lay_out(a_card, width, height, show_prompt=show_prompt)
+            self.assertEqual((plain.badge_rects, plain.badge_polygons, plain.badge_runs), ((), (), ()))
+            for badge in BADGES[1:]:
+                with self.subTest(frame=(width, height), number=a_card.number, badge=badge):
+                    held = lay_out(a_card, width, height, badge=badge, show_prompt=show_prompt)
+                    self.assertEqual((plain.rects, plain.runs), (held.rects, held.runs))
+
+    def test_the_badge_is_an_icon_and_a_label_at_the_right_margin(self):
+        for width, height in ALL_FRAMES:
+            right = width - make_style(width, height).margin_x
+            with self.subTest(frame=(width, height)):
+                frozen, slowed = (lay_out(card(), width, height, badge=badge) for badge in (FREEZE_BADGE, slow_badge(0.4)))
+                self.assertEqual([run.text for run in frozen.badge_runs + slowed.badge_runs], ["FREEZE", "0.4x SLOW"])
+                self.assertEqual((len(frozen.badge_rects), len(frozen.badge_polygons)), (2, 0))
+                self.assertEqual((len(slowed.badge_rects), len(slowed.badge_polygons)), (0, 1))
+                for layout in (frozen, slowed):
+                    (label,) = layout.badge_runs
+                    self.assertAlmostEqual(label.x + columns(label.text, label.size), right, delta=1)
+                    self.assertEqual((label.baseline, label.size), (layout.runs[0].baseline, layout.runs[0].size))
+                one, other = frozen.badge_rects
+                self.assertEqual((one.y, one.h, one.w), (other.y, other.h, other.w))
+                self.assertGreater(other.x, one.x + one.w)
+                (above, tip, below) = slowed.badge_polygons[0].points
+                self.assertEqual(above[0], below[0])
+                self.assertGreater(tip[0], above[0])
+                self.assertEqual(2 * tip[1], above[1] + below[1])
+                self.assertEqual((above[1], below[1]), (one.y, one.y + one.h))
+
+    def test_lines_of_terms_end_between_terms(self):
+        for a_card, (width, height) in itertools.product(sample_cards("ko") + sample_cards("en"), ALL_FRAMES):
+            with self.subTest(frame=(width, height), shot=a_card.number, text=a_card.explanation[:12]):
+                lines = term_lines(lay_out(a_card, width, height))
+                self.assertLessEqual(len(lines), make_style(width, height).max_term_lines)
+                self.assertEqual("·".join(lines), reads(*a_card.terms))
+
+    def test_terms_share_a_line_where_they_fit(self):
+        layout = lay_out(card(terms=ENGLISH_TERMS), 1920, 1080)
+        self.assertEqual(term_lines(layout), [reads(*ENGLISH_TERMS[:2]), reads(ENGLISH_TERMS[2])])
+        self.assertEqual(term_lines(lay_out(card(), 720, 1280)), [reads(term) for term in TERMS])
+
+    def test_a_term_reads_name_then_english_and_meaning(self):
+        for terms, label, wanted in (
+            (TERMS, "용어", ["용어", "로우 앵글", "(Low Angle: 카메라를 낮춰 올려다보는 구도)", "·", "달리 인"]),
+            (ENGLISH_TERMS, "TERMS", ["TERMS", "Low Angle", "(camera looks up at the subject)", "·", "Dolly-In"]),
+            ((HudTerm("Low Angle"), HudTerm("Dolly-In", "달리 인")), "용어", ["용어", "Low Angle", "·", "달리 인", "(Dolly-In)"]),
+        ):
+            with self.subTest(terms=terms):
+                layout = lay_out(card(terms=terms, label=label), 2400, 1080)
+                style = make_style(2400, 1080)
+                first = next(i for i, run in enumerate(layout.runs) if run.text == label)
+                runs = layout.runs[first : first + 5]
+                self.assertEqual([run.text for run in runs], wanted)
+                self.assertEqual(len({run.baseline for run in runs}), 1)
+                self.assertEqual([run.color for run in runs[:2]], [style.accent_color, style.term_color])
+                # A space precedes the parenthesis after Latin text only.
+                (head, detail) = next((a, b) for a, b in zip(runs, runs[1:]) if b.text.startswith("("))
+                space = detail.x - head.x - columns(head.text, head.size)
+                self.assertAlmostEqual(space, 0 if display_width(head.text[-1]) == 2 else detail.size / 2, delta=1)
+
+    def test_terms_shrink_before_any_is_left_out(self):
+        style = self.style
+        sizes = set()
+        for length in range(1, 40):
+            terms = [HudTerm(term.tag, term.name, "가" * length) for term in TERMS]
+            layout = lay_out(card(terms=terms))
+            (size,) = {run.size for run in lines_in(layout, style.term_color)}
+            shown = "·".join(term_lines(layout))
+            with self.subTest(length=length):
+                self.assertLessEqual(len(term_lines(layout)), style.max_term_lines)
+                if shown == reads(*terms):
+                    sizes.add(size)
+                else:
+                    self.assertEqual(shown, reads(*terms[:2]))
+        self.assertEqual(max(sizes), style.size_term)
+        self.assertEqual(min(sizes), math.ceil(style.size_term * style.min_text_scale))
+
+    def test_a_term_a_little_wider_than_the_line_shrinks_instead_of_breaking(self):
+        style = make_style(720, 1280)
+        term = HudTerm("Low Angle", "로우 앵글", "카메라를 눈높이보다 낮춰 올려다보는 구도")
+        layout = lay_out(card(terms=(term,)), 720, 1280)
+        self.assertEqual(term_lines(layout), [reads(term)])
+        self.assertLess(lines_in(layout, style.term_color)[0].size, style.size_term)
+
+    def test_a_term_far_wider_than_a_line_is_broken_and_kept_whole(self):
+        for width, height in ((720, 1280), (1080, 1080)):
+            with self.subTest(frame=(width, height)):
+                layout = lay_out(card(terms=(LONGEST_TERM, *TERMS)), width, height)
+                lines = term_lines(layout)
+                self.assertGreater(len(lines), 1)
+                self.assertTrue("".join(lines).startswith(reads(LONGEST_TERM)), lines)
+                name = lines_in(layout, self.style.term_color)[0]
+                self.assertTrue(LONGEST_TERM.name.startswith(name.text))
+
+    def test_the_first_term_is_cut_rather_than_left_out(self):
+        endless = HudTerm("Low Angle", "로우 앵글", "카메라를 낮춰 올려다보는 구도 " * 20)
+        lines = term_lines(lay_out(card(terms=(endless, *TERMS))))
+        self.assertEqual(len(lines), self.style.max_term_lines)
+        self.assertTrue(lines[0].startswith("로우앵글(LowAngle:카메라를"), lines)
+        self.assertTrue(lines[-1].endswith("…"), lines)
+
+    def test_a_shot_without_terms_has_no_term_line(self):
+        layout = lay_out(card(terms=()))
+        self.assertEqual(term_lines(layout), [])
+        self.assertNotIn("용어", [run.text for run in layout.runs])
+        self.assertGreater(layout.rects[1].y, lay_out(card()).rects[1].y)
+
+    def test_a_name_the_font_cannot_draw_gives_way_to_the_english_term(self):
+        layout = lay_out(card(terms=TERMS[:1]), undrawable=set("로우앵글용어"))
+        self.assertTrue(term_lines(layout)[0].startswith("LowAngle("), term_lines(layout))
+        self.assertNotIn("", [run.text for run in layout.runs])
+
+    def test_the_prompt_is_shown_only_when_asked_for(self):
+        for width, height in ALL_FRAMES:
+            with self.subTest(frame=(width, height)):
+                plain, full = (lay_out(card(), width, height, show_prompt=wanted) for wanted in (False, True))
+                self.assertEqual(
+                    [(run.text, run.x, run.size) for run in plain.runs],
+                    [(run.text, run.x, run.size) for run in full.runs[: len(plain.runs)]],
+                )
+                self.assertEqual(lines_in(plain, self.style.prompt_color), [])
+                self.assertNotIn(PROMPT_LABEL, [run.text for run in plain.runs])
+                keywords = lines_in(full, self.style.prompt_color)
+                self.assertEqual(" ".join(run.text for run in keywords), PROMPT)
+                self.assertGreater(keywords[0].baseline, lines_in(full, self.style.term_color)[-1].baseline)
 
     def test_latin_breaks_at_spaces_and_keeps_every_word(self):
         lines = self.body(ENGLISH, 720, 1280)
@@ -156,7 +361,7 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(sorted(map(len, lines)), [20, 22])
 
     def greedy(self, explanation: str, width: int, height: int) -> hud_png.Layout:
-        with mock.patch.object(hud_png, "_balance", lambda text, lines, *_: lines):
+        with mock.patch.object(hud_png, "_balance", lambda text, lines, *_, **__: lines):
             return lay_out(card(explanation), width, height)
 
     def test_balancing_only_moves_breaks_to_earlier_places(self):
@@ -193,6 +398,15 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         self.assertTrue(any("(Over the Shoulder Shot)" in line for line in lines), lines)
 
+    def test_a_term_named_in_the_explanation_stays_whole(self):
+        # The even split of this one falls between 달리 and 인.
+        text = "로우 앵글(Low Angle)로 천천히 다가가는 달리 인(Dolly-In)이 인물을 크고 위압적으로 느끼게 한다."
+        with_terms, without = (
+            [run.text for run in lines_in(lay_out(card(text, terms=terms)), self.style.text_color)] for terms in (TERMS, ())
+        )
+        self.assertTrue(without[0].endswith(" 달리"), without)
+        self.assertTrue(with_terms[1].startswith("달리 인(Dolly-In)"), with_terms)
+
     def test_a_short_keyword_is_not_left_alone_on_the_last_line(self):
         style = self.style
         keywords = FULL_LENGTH["keywords"][1]
@@ -202,8 +416,8 @@ class LayoutTests(unittest.TestCase):
             prompt = keywords[:length].rstrip(" ,")
             with self.subTest(frame=(width, height), prompt=prompt[-30:]):
                 with mock.patch.object(hud_png, "_keep_company", lambda text, lines, *_: lines):
-                    greedy = lines_in(lay_out(card(prompt=prompt), width, height), style.prompt_color)
-                lines = lines_in(lay_out(card(prompt=prompt), width, height), style.prompt_color)
+                    greedy = lines_in(lay_out(card(prompt=prompt), width, height, show_prompt=True), style.prompt_color)
+                lines = lines_in(lay_out(card(prompt=prompt), width, height, show_prompt=True), style.prompt_color)
                 self.assertEqual(" ".join(run.text for run in lines), prompt)
                 self.assertEqual([(r.baseline, r.size) for r in greedy], [(r.baseline, r.size) for r in lines])
                 third = (width - make_style(width, height).margin_x - lines[0].x) / 3
@@ -251,49 +465,26 @@ class LayoutTests(unittest.TestCase):
 
     def test_cut_text_always_ends_with_an_ellipsis(self):
         style = self.style
-        for (width, height), length, unit in itertools.product(ALL_FRAMES, (40, 200, 400), ("W", "word, ", "가", "단어 ")):
+        frames = ((1280, 720), (1440, 1080), (720, 1280), (1080, 1080), (640, 360))
+        for (width, height), length, unit in itertools.product(frames, (40, 200, 400), ("W", "word, ", "가", "단어 ")):
             text = (unit * length)[:length].strip()
-            layout = lay_out(card(text, text, (text, text, text)), width, height)
-            for kind, color, whole in (
-                ("explanation", style.text_color, text),
-                ("prompt", style.prompt_color, text),
-                ("tags", style.tag_color, text * 3),
+            layout = lay_out(card(text, text, (HudTerm(text),)), width, height, show_prompt=True)
+            for kind, color in (
+                ("explanation", style.text_color), ("prompt", style.prompt_color), ("term", style.term_color),
             ):
                 with self.subTest(frame=(width, height), length=length, unit=unit, kind=kind):
                     shown = "".join(run.text for run in lines_in(layout, color))
-                    if shown.replace(" ", "") != whole.replace(" ", ""):
+                    if shown.replace(" ", "") != text.replace(" ", ""):
                         self.assertTrue(shown.endswith("…"), shown[-20:])
 
     def test_keywords_line_up_after_the_prompt_label(self):
-        layout = lay_out(card(prompt=LONG_PROMPT))
+        layout = lay_out(card(prompt=LONG_PROMPT), show_prompt=True)
         keywords = lines_in(layout, self.style.prompt_color)
         label = next(run for run in layout.runs if run.text == PROMPT_LABEL)
         self.assertGreater(len(keywords), 1)
         self.assertEqual(len({run.x for run in keywords}), 1)
         self.assertGreater(keywords[0].x, label.x + columns(label.text, label.size))
         self.assertEqual(keywords[0].baseline, label.baseline)
-
-    def test_tags_share_the_first_row_or_drop_to_a_second(self):
-        for width, height, rows in ((1280, 720, 1), (720, 1280, 2)):
-            with self.subTest(frame=(width, height)):
-                layout = lay_out(card(), width, height)
-                tags = lines_in(layout, self.style.tag_color)
-                self.assertEqual([run.text for run in tags], list(TAGS))
-                self.assertEqual(len({run.baseline for run in tags}), 1)
-                self.assertEqual(len({layout.runs[0].baseline, tags[0].baseline}), rows)
-
-    def test_hold_reserves_room_for_the_badge(self):
-        # Just narrow enough that the tags fit beside the timecode only when there is no badge.
-        tags = ("Extreme Close-Up", "Low-Key Lighting", "Rack Focus")
-        plain, held = lay_out(card(tags=tags)), lay_out(card(tags=tags), hold=True)
-        self.assertEqual(plain.badge_runs + plain.badge_rects, ())
-        self.assertGreater(held.rects[0].h, plain.rects[0].h)
-        self.assertEqual([run.text for run in held.badge_runs], [HOLD_LABEL])
-        self.assertEqual(len(held.badge_rects), 2)
-        badge_x = min(rect.x for rect in held.badge_rects)
-        for run in held.runs:
-            if run.baseline == held.badge_runs[0].baseline:
-                self.assertLess(run.x + columns(run.text, run.size), badge_x)
 
     def test_line_breaks_and_control_characters_in_the_text_are_harmless(self):
         self.assertEqual(self.body("one\ntwo\t\x00 three\u2028four \ud800five"), ["one two three four five"])
@@ -388,9 +579,9 @@ class RasterCases:
     def test_images_are_rgba_at_the_size_of_the_frame(self):
         for size in FRAMES:
             with self.subTest(size=size):
-                result = self.render([card()], size, out="%dx%d" % size, hold_for=[1])
+                result = self.render([card()], size, out="%dx%d" % size, badges={1: FREEZE_BADGE})
                 self.assertEqual(result["backend"], self.backend)
-                for path in (result["cards"][1], result["holds"][1], result["blank"]):
+                for path in (result["cards"][1], result["badged"][1], result["blank"]):
                     png = Png(path, pixels=False)
                     self.assertEqual((png.width, png.height, png.depth, png.color_type), (*size, 8, 6))
 
@@ -399,6 +590,11 @@ class RasterCases:
             self.assertLessEqual(display_width(explanation), EXPLANATION_MAX_COLUMNS, name)
             self.assertLessEqual(len(prompt), PROMPT_MAX_CHARS, name)
             self.assertGreaterEqual(max(display_width(explanation), len(prompt)), 190, name)
+        for text, limit in (
+            (LONGEST_TERM.name, TERM_NAME_MAX_COLUMNS), (LONGEST_TERM.tag, TAG_MAX_CHARS),
+            (LONGEST_TERM.meaning, TERM_MEANING_MAX_COLUMNS),
+        ):
+            self.assertIn(display_width(text), (limit, limit - 1, limit - 2), text)
         for path in filter(None, (KOREAN_FONT, NANUM_FONT, JAPANESE_FONT)):
             for size in ALL_FRAMES:
                 style = make_style(*size)
@@ -407,8 +603,10 @@ class RasterCases:
                 for name, (explanation, prompt) in FULL_LENGTH.items():
                     with self.subTest(font=path.name, size=size, text=name):
                         layout = hud_png.layout_card(
-                            card(explanation, prompt), style, canvas.measure, canvas.ascent, canvas.descent,
+                            card(explanation, prompt, (LONGEST_TERM, *TERMS)),
+                            style, canvas.measure, canvas.ascent, canvas.descent, show_prompt=True,
                         )
+                        self.assertTrue("".join(term_lines(layout)).startswith(reads(LONGEST_TERM)))
                         for color, wanted in ((style.text_color, explanation), (style.prompt_color, prompt)):
                             shown = "".join(run.text for run in lines_in(layout, color))
                             self.assertEqual(shown.replace(" ", ""), wanted.replace(" ", ""))
@@ -433,16 +631,17 @@ class RasterCases:
         self.assertGreater(wrapped, 60)
 
     def test_file_names(self):
-        result = self.render([card(number=3), card(number=12)], hold_for=iter([12, 99]))
+        badges = {3: slow_badge(0.5), 12: FREEZE_BADGE, 99: FREEZE_BADGE}
+        result = self.render([card(number=n) for n in (3, 7, 12)], badges=badges)
         self.assertEqual(
             sorted(p.name for p in (self.out / "out").iterdir()),
-            ["blank.png", "hud_0003.png", "hud_0012.png", "hud_0012_hold.png"],
+            ["blank.png", "hud_0003.png", "hud_0003_slow.png", "hud_0007.png", "hud_0012.png", "hud_0012_freeze.png"],
         )
-        self.assertEqual((list(result["cards"]), list(result["holds"])), ([3, 12], [12]))
+        self.assertEqual((list(result["cards"]), list(result["badged"])), ([3, 7, 12], [3, 12]))
 
     def test_bars_are_translucent_and_the_rest_is_clear(self):
         style = make_style(640, 360)
-        result = self.render([card()])
+        result = self.render([card()], show_prompt=True)
         self.assertFalse(any(map(any, Png(result["blank"]).rows)))
         png = Png(result["cards"][1])
         top, bottom = png.bars()
@@ -455,8 +654,9 @@ class RasterCases:
                     self.assertAlmostEqual(got, wanted, delta=2)
         for name, color, rows in (
             ("shot label", style.accent_color, range(top)),
-            ("tags", style.tag_color, range(top)),
             ("explanation", style.text_color, range(360 - bottom, 360)),
+            ("term label", style.accent_color, range(360 - bottom, 360)),
+            ("term", style.term_color, range(360 - bottom, 360)),
             ("prompt", style.prompt_color, range(360 - bottom, 360)),
         ):
             with self.subTest(text=name):
@@ -464,7 +664,7 @@ class RasterCases:
 
     def test_glyph_edges_use_straight_alpha(self):
         style = make_style(640, 360)
-        png = Png(self.render([card(prompt="")])["cards"][1])  # only white text in the bottom bar
+        png = Png(self.render([card(terms=())])["cards"][1])  # only white text in the bottom bar
         _, bottom = png.bars()
         edges = 0
         for row in png.rows[360 - bottom :]:
@@ -479,34 +679,56 @@ class RasterCases:
 
     def test_bars_grow_with_the_text(self):
         short = Png(self.render([card("짧다.", "soft light")], out="a")["cards"][1]).bars()
-        long = Png(self.render([card(LONG_KOREAN, LONG_PROMPT)], out="b")["cards"][1]).bars()
+        long = Png(self.render([card(LONG_KOREAN)], out="b")["cards"][1]).bars()
         style = make_style(640, 360)
         self.assertEqual(short[0], long[0])
         self.assertGreater(long[1], short[1] + style.size_body)
 
-    def test_hold_adds_a_badge_inside_the_top_bar_only(self):
-        style = make_style(640, 360)
-        result = self.render([card()], hold_for={1})
-        plain, held = Png(result["cards"][1]), Png(result["holds"][1])
-        top, _ = plain.bars()
-        self.assertEqual(plain.bars(), held.bars())
-        changed = [y for y in range(360) if plain.rows[y] != held.rows[y]]
-        self.assertTrue(changed)
-        self.assertLess(changed[-1], top)
-        # The changes sit in the right third, and the icon is two solid bars of the accent colour.
-        middle = changed[len(changed) // 2]
-        differing = [x for x in range(640) if plain.pixel(x, middle) != held.pixel(x, middle)]
-        self.assertGreater(differing[0], 640 * 2 // 3)
-        self.assertEqual(held.pixel(differing[0], middle), (*style.accent_color, 255))
+    def test_a_badge_is_painted_inside_the_top_bar_and_changes_nothing_else(self):
+        width, height = 640, 360
+        style = make_style(width, height)
+        result = self.render([card(number=1), card(number=2)], badges={1: FREEZE_BADGE, 2: slow_badge(0.5)})
+        for number, solid_rows in ((1, "all"), (2, "middle")):
+            with self.subTest(badge=result["badged"][number].name):
+                plain, badged = Png(result["cards"][number]), Png(result["badged"][number])
+                top, _ = plain.bars()
+                changed = [y for y in range(height) if plain.rows[y] != badged.rows[y]]
+                self.assertLess(changed[-1], top)
+                columns_changed = [x for x in range(width) if any(plain.pixel(x, y) != badged.pixel(x, y) for y in changed)]
+                self.assertGreater(columns_changed[0], width * 2 // 3)
+                self.assertLessEqual(columns_changed[-1], width - style.margin_x)
+                # The icon: two bars as solid at the top as in the middle, or a triangle that points right.
+                icon = range(columns_changed[0], columns_changed[0] + round(style.size_label * 0.62))
+                rows = [y for y in changed if badged.pixel(icon[0], y)[3] > 200]
+                solid = [
+                    [x - icon[0] for x in icon if badged.pixel(x, y) == (*style.accent_color, 255)]
+                    for y in (rows[1], rows[len(rows) // 2])
+                ]
+                if solid_rows == "all":
+                    self.assertEqual(solid[0], solid[1])
+                    self.assertIn(plain.pixel(icon[0] + len(icon) // 2, rows[1]), [badged.pixel(x, rows[1]) for x in icon])
+                else:
+                    self.assertEqual(solid[1], list(range(len(solid[1]))))
+                    self.assertGreater(len(solid[1]), 0.6 * len(icon))
+                    self.assertLess(len(solid[0]), 0.35 * len(icon))
 
     def test_missing_is_empty_for_korean_english_and_japanese(self):
         self.assertEqual(self.render([card(KOREAN), card(ENGLISH, number=2), card(JAPANESE, number=3)])["missing"], "")
 
     def test_characters_no_font_has_are_reported_once_and_left_out(self):
-        result = self.render([card("빛\U000f0000 속에서 \U000f0000"), card("빛 속에서", number=2, tags=TAGS)])
+        result = self.render([card("빛\U000f0000 속에서 \U000f0000"), card("빛 속에서", number=2)])
         self.assertEqual(result["missing"], "\U000f0000")
         clean = self.render([card("빛 속에서")], out="clean")
         self.assertEqual(result["cards"][1].read_bytes(), clean["cards"][1].read_bytes())
+
+    def test_every_kind_of_text_that_is_drawn_is_checked_for_missing_characters(self):
+        odd = "\U0010ff00\U0010ff01\U0010ff02\U0010ff03\U0010ff04"  # icon fonts use other private characters
+        a_card = card(
+            prompt=f"rim light {odd[0]}", terms=(HudTerm("Low Angle", "로우 앵글" + odd[1], "구도" + odd[2]),), label="용어" + odd[3]
+        )
+        badges = {1: Badge("slow", "0.5x SLOW" + odd[4])}
+        self.assertEqual(self.render([a_card], badges=badges)["missing"], odd[3] + odd[1] + odd[2] + odd[4])
+        self.assertEqual(self.render([a_card], show_prompt=True)["missing"], odd[3] + odd[1] + odd[2] + odd[0])
 
     def test_a_face_of_a_collection_is_chosen_by_index(self):
         if KOREAN_FONT.suffix != ".ttc":
@@ -541,7 +763,7 @@ class RasterCases:
         cards = [card(f"{KOREAN} {n}", number=n, total=300) for n in range(1, 301)]
         self.render(cards[:1], (320, 180), out="warm-up")
         before = len(os.listdir("/dev/fd"))
-        result = self.render(cards, (320, 180), hold_for=range(1, 301, 10))
+        result = self.render(cards, (320, 180), badges={n: FREEZE_BADGE for n in range(1, 301, 10)})
         self.assertEqual(len(os.listdir("/dev/fd")), before)
         self.assertEqual(len(result["cards"]), 300)
         self.assertEqual(sum(1 for _ in (self.out / "out").iterdir()), 300 + 30 + 1)
@@ -590,10 +812,33 @@ class PillowTests(RasterCases, unittest.TestCase):
     @unittest.skipUnless("coretext" in hud_png.available_backends(), "compares with CoreText")
     def test_both_backends_draw_the_same_design(self):
         cards = [card(KOREAN), card(LONG_KOREAN, LONG_PROMPT, number=2)]
-        mine = self.render(cards)
-        theirs = hud_png.render_cards(cards, make_style(640, 360), self.font, self.out / "ct", backend="coretext")
-        for number in (1, 2):
-            self.assertEqual(Png(mine["cards"][number]).bars(), Png(theirs["cards"][number]).bars())
+        options = {"badges": {1: slow_badge(0.5), 2: FREEZE_BADGE}, "show_prompt": True}
+        mine = self.render(cards, **options)
+        theirs = hud_png.render_cards(
+            cards, make_style(640, 360), self.font, self.out / "ct", backend="coretext", **options
+        )
+        for kind, number in itertools.product(("cards", "badged"), (1, 2)):
+            self.assertEqual(Png(mine[kind][number]).bars(), Png(theirs[kind][number]).bars())
+
+    @unittest.skipUnless("coretext" in hud_png.available_backends(), "compares with CoreText")
+    def test_both_backends_put_the_same_words_on_the_same_lines(self):
+        for size in ((1920, 1080), (1280, 720), (1440, 1080), (1080, 1920), (640, 360)):
+            style = make_style(*size)
+            canvases = [hud_png._BACKENDS[name](self.font, style) for name in ("coretext", "pillow")]
+            for canvas in canvases:
+                self.addCleanup(canvas.close)
+            for a_card in sample_cards("ko") + sample_cards("en"):
+                with self.subTest(size=size, shot=a_card.number, text=a_card.explanation[:12]):
+                    mac, pillow = (
+                        [
+                            (run.text, run.size)
+                            for run in hud_png.layout_card(
+                                a_card, style, canvas.measure, canvas.ascent, canvas.descent, show_prompt=True
+                            ).runs
+                        ]
+                        for canvas in canvases
+                    )
+                    self.assertEqual(mac, pillow)
 
 
 class BackendChoiceTests(unittest.TestCase):

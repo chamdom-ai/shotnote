@@ -1064,7 +1064,7 @@ def main(argv: list[str] | None = None) -> int:
     fast = sum(shot["duration"] < FAST_CUT_SECONDS for shot in shots)
     stills = sum(shot["keyframe"] is not None for shot in shots)
     strips = sum(shot["strip"] is not None for shot in shots)
-    print(f"{len(shots)} shot(s); {fast} shorter than {FAST_CUT_SECONDS} s (study mode freezes these)")
+    print(f"{len(shots)} shot(s); {fast} shorter than {FAST_CUT_SECONDS} s (a study video holds or slows these)")
     if stills:
         print(f"{stills} keyframe(s) and {strips} strip(s) in {outdir / 'keyframes'}")
     else:

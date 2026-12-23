@@ -22,8 +22,18 @@ TAXONOMY_PATH = SKILL_DIR / "references" / "cinematography-taxonomy.md"
 EXIT_INVALID = 1
 EXIT_USAGE = 2
 
-# Shots shorter than this are fast cuts: study mode holds them and prompts.md marks them.
+# Shots shorter than this are fast cuts: study mode pauses or slows them and prompts.md marks them.
 FAST_CUT_SECONDS = 1.2
+
+# Limits on what a shot's annotation says, shared by the validator and the HUD's line budgets.
+TAG_MAX_CHARS = 40
+EXPLANATION_MAX_COLUMNS = 200  # display columns: a CJK character counts as 2
+PROMPT_MAX_CHARS = 200
+
+# A term on the HUD reads "name(Tag: meaning)". Limits in display columns (a CJK character counts as 2).
+TERM_NAME_MAX_COLUMNS = 30
+TERM_MEANING_MAX_COLUMNS = 50
+TERM_LINE_COLUMNS = 150  # what two HUD lines of a 16:9 video hold; a longer term line shrinks, then loses its last term
 
 # What render_overlay.py writes beside annotations.json in each mode; the exported documents name them.
 OUTPUT_NAMES = {"overlay": "annotated.mp4", "study": "study.mp4"}
@@ -296,11 +306,21 @@ def _nested_deeper_than(limit: int, value: Any) -> bool:
     return bool(level)
 
 
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """json keeps the last of two equal keys, which would drop what the first one said without a word."""
+    keys = dict(pairs)
+    if len(keys) != len(pairs):
+        seen: set[str] = set()
+        repeated = next(key for key, _ in pairs if key in seen or seen.add(key))
+        raise ValueError(f"the key {repeated!r} appears twice in one object")
+    return keys
+
+
 def load_json(path: str | os.PathLike[str]) -> Any:
     too_deep = f"{path} is nested more than {_MAX_JSON_DEPTH} levels deep"
     try:
         with open(path, encoding="utf-8-sig") as handle:
-            data = json.load(handle)
+            data = json.load(handle, object_pairs_hook=_unique_keys)
     except OSError as exc:
         raise ShotnoteError(f"cannot read {path}: {exc.strerror or exc}") from exc
     except UnicodeDecodeError as exc:
@@ -353,13 +373,25 @@ class Term:
     aliases: tuple[str, ...]
     explanation: str
     prompt: str
+    short: str = ""  # a few plain English words for the HUD, e.g. "camera looks up at the subject"
+
+
+def glossary_fields(value: Any) -> dict[str, str]:
+    """A `glossary` value of annotations.json as its three texts; a bare string is the definition."""
+    if isinstance(value, str):
+        return {"name": "", "meaning": "", "definition": value.strip()}
+    fields = value if isinstance(value, dict) else {}
+    return {
+        key: fields[key].strip() if isinstance(fields.get(key), str) else ""
+        for key in ("name", "meaning", "definition")
+    }
 
 
 class Taxonomy:
     """Terms parsed from cinematography-taxonomy.md.
 
-    Each `## Category` section holds one table whose header row is
-    `| Term | Also called | Plain explanation | Prompt keywords |`.
+    Each `## Category` section holds one table that starts with the column `Term` and also has
+    `Also called`, `Plain explanation`, `Prompt keywords` and, optionally, `In short`.
     """
 
     def __init__(self, terms: Sequence[Term]):
@@ -375,6 +407,9 @@ class Taxonomy:
 
     def __len__(self) -> int:
         return len(self.terms)
+
+
+_TERM_COLUMNS = frozenset({"term", "also called", "plain explanation", "prompt keywords"})
 
 
 def _table_cells(line: str) -> list[str]:
@@ -394,23 +429,27 @@ def load_taxonomy(path: str | os.PathLike[str] | None = None) -> Taxonomy:
         raise ShotnoteError(f"{path} is not a UTF-8 text file") from exc
     terms: list[Term] = []
     category = ""
-    in_term_table = False
+    columns: dict[str, int] | None = None  # header -> position, inside a term table
     for line in text.splitlines():
         if line.startswith("## "):
-            category, in_term_table = line[3:].strip(), False
+            category, columns = line[3:].strip(), None
             continue
         if not line.lstrip().startswith("|"):
-            in_term_table = False
+            columns = None
             continue
         cells = _table_cells(line)
         if cells and cells[0].casefold() == "term":
-            in_term_table = len(cells) >= 4
+            headers = {cell.casefold(): position for position, cell in enumerate(cells)}
+            columns = headers if _TERM_COLUMNS <= headers.keys() else None
             continue
-        if not in_term_table or len(cells) < 4 or set(cells[0]) <= set("-: "):
+        if columns is None or len(cells) <= max(columns[c] for c in _TERM_COLUMNS) or set(cells[0]) <= set("-: "):
             continue
-        name = cells[0].strip("*`")
-        aliases = tuple(a.strip() for a in re.split(r"[,;]", cells[1]) if a.strip(" -–—"))
-        terms.append(Term(name, category, aliases, cells[2], cells[3].strip("`")))
+        row = {header: cells[position] for header, position in columns.items() if position < len(cells)}
+        aliases = tuple(a.strip() for a in re.split(r"[,;]", row["also called"]) if a.strip(" -–—"))
+        terms.append(Term(
+            row["term"].strip("*`"), category, aliases,
+            row["plain explanation"], row["prompt keywords"].strip("`"), row.get("in short", ""),
+        ))
     if not terms:
         raise ShotnoteError(f"no terms found in taxonomy {path}")
     return Taxonomy(terms)

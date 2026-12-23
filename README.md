@@ -1,24 +1,32 @@
 # shotnote
 
-Turn any reference video into a lesson on how it was shot.
+Turn any reference video into a directing guide.
 
-shotnote is an [Agent Skill](https://agentskills.io). Give your coding agent a video and it takes the video apart shot by shot, then hands back `annotated.mp4`: the same video with a heads-up display (HUD) burned in. For every shot the HUD names the framing, camera movement, lighting or editing technique, says in one plain sentence why it was made that way, and shows English keywords you can paste into an AI video model.
+shotnote is an [Agent Skill](https://agentskills.io). Give your coding agent a video and it takes the video apart shot by shot, then hands back `study.mp4`: the same video, which stops or goes into slow motion at the shots that need it. Text over the picture (a heads-up display, or HUD) tells you in plain words what directing went into the shot, and under that what each technique is called and what the name means.
 
 It is for people with no film training: you like how a video looks, and you want to know what it is doing and how to ask for it.
 
 ```text
-┌──────────────────────────────────────────────────────────────────────────┐
-│ SHOT 02/03   00:04.20 – 00:07.00 · 2.80s         Low Angle  ·  Dolly-In  │
-├──────────────────────────────────────────────────────────────────────────┤
-│                                                                          │
-│                              (your video)                                │
-│                                                                          │
-├──────────────────────────────────────────────────────────────────────────┤
-│ The camera looks up and creeps closer, so he seems to grow more          │
-│ dangerous with every step.                                               │
-│ PROMPT  low-angle medium shot, slow dolly-in, hard side light, 35mm lens │
-└──────────────────────────────────────────────────────────────────────────┘
+SHOT 02/08   00:02.00 – 00:03.50 · 1.50s                                      ▶ 0.5x SLOW
+
+                                      (your video)
+
+The camera looks up and creeps closer, so he seems to grow more dangerous with every step.
+TERMS  Low Angle (camera looks up at the subject)  ·  Dolly-In (the whole camera moves closer)
 ```
+
+The same shot in a Korean guide:
+
+```text
+SHOT 02/08   00:02.00 – 00:03.50 · 1.50s                                      ▶ 0.5x SLOW
+
+                                      (your video)
+
+카메라를 낮게 두고 천천히 다가가, 인물이 점점 크고 위압적으로 느껴지게 한다.
+용어  로우 앵글(Low Angle: 카메라를 낮춰 올려다보는 구도)  ·  달리 인(Dolly-In: 카메라가 직접 다가가는 움직임)
+```
+
+You also get the video with the same HUD at its original speed, a glossary of the techniques it uses, and a prompt for each shot to paste into an AI video model.
 
 ## Demo
 
@@ -83,11 +91,11 @@ Annotate this video with shotnote and explain it in Korean: https://example.com/
 ```
 
 ```text
-Use shotnote on trailer.mp4. The cuts are very fast, so pause on them.
+In the shotnote guide for trailer.mp4, hold shot 12 on the frame where the sword lands, and play shot 15 at normal speed.
 ```
 
 ```text
-I already broke this video down with reav, the folder is ./reav-out. Make the annotated video from it.
+I already broke this video down with reav, the folder is ./reav-out. Make the shotnote guide from it.
 ```
 
 ### What you get
@@ -96,23 +104,25 @@ Everything lands in `shotnote-out/<name>/`:
 
 | File | What it is |
 | --- | --- |
-| `annotated.mp4` | The video with the HUD burned in |
-| `study.mp4` | The version that pauses on fast shots, when you ask for it |
-| `glossary.md` | The techniques this video uses, each defined and listed with the shots that use it |
+| `study.mp4` | The guide. Watch this first: it stops or slows down where a shot needs time |
+| `annotated.mp4` | The same HUD on the video at its original speed, with the original sound |
+| `glossary.md` | The techniques this video uses, each explained and listed with the shots that use it |
 | `prompts.md` | A prompt for each shot, then the whole sequence as one shot list |
 | `shots.json`, `keyframes/` | The detected shots, with a still and a first/middle/last strip for each |
-| `annotations.json` | What the agent wrote. Edit it and render again to change the HUD |
+| `annotations.json` | What the agent wrote. See [Change the guide](#change-the-guide) |
 
 From a `glossary.md`:
 
 ````markdown
 ### Low Angle
 
+**In short:** camera looks up at the subject
+
 **What it is:** The camera looks up from below, so the person or thing seems big, strong or a little scary.
 
 **Also called:** Low-Angle Shot, Upward Angle
 
-**Seen in 1 of 3 shots:** 2 (00:04.20)
+**Seen in 1 of 8 shots:** 2 (00:02.00)
 
 **Prompt keywords:**
 
@@ -121,17 +131,19 @@ low-angle shot, camera looking up at the subject
 ```
 ````
 
+In a Korean guide the same entry is headed `로우 앵글 (Low Angle)`, and its text is in Korean.
+
 From a `prompts.md`:
 
 ````markdown
-## Shot 2 · 00:04.20 – 00:07.00 · 2.80s
+## Shot 3 · 00:03.50 – 00:04.00 · 0.50s · Fast cut
 
-**Tags:** Low Angle · Dolly-In
+**Tags:** Close-Up · Hard Cut
 
-**Why it works:** The camera looks up and creeps closer, so he seems to grow more dangerous with every step.
+**Why it works:** A sudden close-up pulls the viewer in and raises the tension at once.
 
 ```text
-low-angle medium shot, slow dolly-in, hard side light, 35mm lens, cold blue shadows, tense mood
+close-up, hard cut, shallow depth of field, 85mm
 ```
 ````
 
@@ -147,14 +159,40 @@ low-angle medium shot, slow dolly-in, hard side light, 35mm lens, cold blue shad
 
 The HUD goes on the source video, so have that file at hand. shotnote finds it by itself in two cases: the video is inside the folder, where reav keeps a copy, or rea-video analyzed it on this computer. Otherwise your agent asks you for it (`--video PATH` when you run the script yourself). shotnote does not open a video somewhere else only because the folder names it.
 
-### Playback: overlay or study
+### How the guide stops and slows down
 
-- **`overlay`** (default) keeps the original speed and length, and writes `annotated.mp4`.
-- **`study`** is for fast cutting, and writes `study.mp4`. Each shot shorter than 1.2 s pauses on its middle frame for 1.5 s with a `FREEZE` badge, so you can read the HUD, and then plays on.
+In `study.mp4` every shot does one of three things. Your agent chooses, shot by shot:
+
+- **Play as it is**, when the shot is long enough to read the text and still watch the picture.
+- **Freeze**, to look at one picture: a composition, a detail, a pose. The shot plays to its middle frame, stops there with a `FREEZE` badge until you have had time to read the text, and plays on. When another frame shows the point better, such as the moment of a hit, your agent stops the shot there instead. The hold is silent and lasts from 1.5 s to 10 s.
+- **Slow motion**, to follow something that moves: a camera move, fast action, a transition. The whole shot plays slower, by default at half speed, with a badge that shows the speed: `0.5x SLOW`. The sound slows down with it and keeps its pitch. If the slowed shot is still too short to read, it also freezes, at the frame chosen in the same way.
+
+When the agent leaves a shot open, a rule decides: a shot under 1.2 s is slowed if one of its techniques is a camera movement and frozen if not, and a longer shot plays as it is.
+
+**Expect `study.mp4` to run several times as long as the original:** about four times for a video that cuts every second or two, because it stops to be read. It allows one second for every 30 Latin letters, or 15 Korean, Japanese or Chinese characters, in the explanation and the terms. To change the pace, render with `--read-speed`: 45 stops for less time, 20 for more. Shorter text in `annotations.json` makes it faster too.
+
+`annotated.mp4` never stops or slows down. Timecodes, on the HUD and in the documents, are positions in the original video and in `annotated.mp4`. In `study.mp4`, which runs longer, look for a shot by its number.
+
+### Change the guide
+
+Ask your agent, or edit `annotations.json` yourself, then check it and render again. These fields decide what you see:
+
+| Field | What it does |
+| --- | --- |
+| `explanation` | The sentence about the shot |
+| `tags` | The two or three techniques in the term line, by their English names |
+| `study_mode` | `normal`, `freeze` or `slow` |
+| `freeze_at` | The moment to stop at, in seconds from the start of the original video. Leave it out to stop at the middle of the shot |
+| `freeze_duration` | How many seconds a frozen or slowed shot stops. Leave it out, and the shot stops for as long as its text takes to read |
+| `slow_factor` | How fast a slowed shot plays: `0.5` is half speed |
+| `glossary` | One entry per technique, under the name used in `tags`: its `name` in your language, a short `meaning` for the HUD, and a longer `definition` for `glossary.md` |
+| `prompt_keywords` | The prompt in `prompts.md`. Render with `--show-prompt` to see it on the video too |
+
+[Data formats](skills/shotnote/references/data-formats.md) has every field and its limits.
 
 ### Run the scripts yourself
 
-The agent's part is looking at the shots and writing `annotations.json`. The rest is four commands, run here from a clone of this repository:
+The agent's part is looking at the shots and writing `annotations.json`. The rest is five commands, run here from a clone of this repository:
 
 ```sh
 # 1. Find the shots
@@ -166,7 +204,8 @@ python3 skills/shotnote/scripts/extract_shots.py video.mp4 -o shotnote-out/video
 python3 skills/shotnote/scripts/validate_annotations.py shotnote-out/video/annotations.json \
   --shots shotnote-out/video/shots.json
 
-# 4. Render annotated.mp4 (add --mode study for study.mp4)
+# 4. Render study.mp4, then annotated.mp4
+python3 skills/shotnote/scripts/render_overlay.py video.mp4 shotnote-out/video/annotations.json --mode study
 python3 skills/shotnote/scripts/render_overlay.py video.mp4 shotnote-out/video/annotations.json
 
 # 5. Write glossary.md and prompts.md (last, because they name the videos you rendered)
@@ -192,10 +231,15 @@ All the options:
 | | `--taxonomy MD` | Check tags against another list of terms |
 | | `--json` | Print the result as JSON |
 | `render_overlay.py` | `-o OUT.mp4` | Another name or place for the result |
-| | `--mode {overlay,study}` | Playback mode. `overlay` by default |
-| | `--freeze-threshold SECONDS` | `study` mode pauses shots shorter than this. 1.2 by default |
-| | `--freeze-duration SECONDS` | How long it pauses. 1.5 by default |
+| | `--mode {overlay,study}` | `overlay` writes `annotated.mp4`, `study` writes `study.mp4`. `overlay` by default |
+| | `--show-prompt` | Add the prompt keywords to the HUD. The study video does not stop longer for them, so lower `--read-speed` if you want to read them too |
+| | `--study-auto {motion,freeze,slow,off}` | What `study` mode does with short shots that have no `study_mode`: slow the camera moves and freeze the rest, freeze all, slow all, or nothing. `motion` by default |
+| | `--fast-threshold SECONDS` | Shots shorter than this count as short. 1.2 by default |
+| | `--read-speed COLUMNS` | How much text you read in a second: 30 columns by default, which is 30 Latin letters or 15 Korean, Japanese or Chinese characters. A lower number makes the stops longer, up to 10 s each. With 0, frozen shots stop for `--freeze-duration`, and slowed shots stop only if they have a `freeze_duration` |
+| | `--freeze-duration SECONDS` | The least a frozen shot stops when it has no `freeze_duration`. 1.5 by default |
+| | `--slow-factor FACTOR` | How fast a slowed shot plays when it has no `slow_factor`. 0.5 by default; very short shots go slower |
 | | `--font NAME_OR_PATH` | HUD font |
+| | `--taxonomy MD` | Take the short meanings on the HUD, and which terms are camera movements, from another list |
 | | `--renderer {auto,ass,coretext,pillow}` | Force one way of drawing the HUD: libass, macOS or Pillow |
 | | `--crf N` | Video quality, 20 by default. Lower is better and larger |
 | | `--keep-hud DIR` | Save the subtitle file or the HUD images here |
@@ -203,11 +247,11 @@ All the options:
 | `export_docs.py` | `-o OUTDIR` | Where the documents go. Beside the annotations by default |
 | | `--taxonomy MD` | Take terms and definitions from another list |
 
-Setting `SHOTNOTE_FFMPEG` to a path does the same as `--ffmpeg`.
+Setting `SHOTNOTE_FFMPEG` to a path does the same as `--ffmpeg`. To use your own list of terms, pass the same file as `--taxonomy` to all three scripts that take it.
 
 ## Languages and fonts
 
-Explanations and definitions come in the language you ask for, or the one you write in, with English as the fallback. Technique names and prompt keywords stay in English, because those are the words video models and tutorials use. In other languages the English term follows in parentheses: `로우 앵글(Low Angle)`. The headings and labels around them in `glossary.md` and `prompts.md` are Korean for Korean, and English for every other language.
+The guide comes in the language you ask for, or the one you write in, with English as the fallback. Every technique keeps its English term beside the local name, because that is the word tutorials and video models use: `로우 앵글(Low Angle: 카메라를 낮춰 올려다보는 구도)`. Prompt keywords are always English. The headings and labels in `glossary.md` and `prompts.md` are Korean for Korean, and English for every other language.
 
 shotnote tries these fonts in order and uses the first installed one that has every character in the text, or the one that lacks the fewest:
 
@@ -232,33 +276,36 @@ video file or URL            reav / rea-video folder
               extract_shots.py          find the cuts, or import them
                        │                → shots.json, keyframes/
                        ▼
-              your agent looks          reads each shot's stills, picks 2 or 3
-              at every shot             techniques, writes the explanation
+              your agent looks          reads each shot's stills, names the techniques,
+              at every shot             explains them, chooses where to stop or slow down
                        │                → annotations.json
                        ▼
               validate_annotations.py   checks every field, names what to fix
                        │
                        ▼
-              render_overlay.py         draws the HUD into the video
-                       │                → annotated.mp4 or study.mp4
+              render_overlay.py         draws the HUD, stops and slows the study video
+                       │                → study.mp4, annotated.mp4
                        ▼
               export_docs.py            collects the terms and the prompts
                                         → glossary.md, prompts.md
 ```
 
-The terms come from one [cinematography taxonomy](skills/shotnote/references/cinematography-taxonomy.md), which gives each a plain explanation and matching prompt keywords. The two JSON files are specified in [data formats](skills/shotnote/references/data-formats.md).
+The terms come from one [cinematography taxonomy](skills/shotnote/references/cinematography-taxonomy.md), which gives each a short meaning, a plain explanation and matching prompt keywords. The two JSON files are specified in [data formats](skills/shotnote/references/data-formats.md).
 
 ## Limits
 
 - **Cut detection makes mistakes.** It can miss a subtle cut, and can split a shot at a flash or a camera shake. The agent checks the stills of every shot; `--add-cut` and `--remove-cut` fix single boundaries, and `--threshold` is for cuts missed or invented all over the video. Short dissolves and fades are found. Dissolves longer than about 1 s usually are not, at any setting, and neither are most wipes, slides and iris transitions; mark those with `--add-cut`.
 - **Stills cannot prove a camera move.** The agent sees a few frames per shot, not the motion between them. A push-in and a zoom can look the same.
+- **Slow motion repeats frames.** shotnote does not invent pictures between them, so the slower a shot plays, the more it steps from frame to frame.
+- **The study video needs temporary disk space.** While it renders, its sound is stored uncompressed: about 1.4 GB for an hour of stereo. The space is free again afterwards. Set `TMPDIR` to use another disk.
+- **A long term line is cut short.** When the techniques of a shot do not fit under the explanation, they are drawn smaller, and then the last ones are left out on the video. `glossary.md` and `prompts.md` still have them.
 - **Sound is not analyzed.** A cut that lands on the beat is not recognized as one.
 - **The reading is an interpretation.** It explains the effect a shot is likely to have, not what the director had in mind.
 - **Prompt keywords describe a look.** Results vary between video models, and a lens in a prompt is a style to ask for, not a measurement.
 
 ## Responsible use
 
-shotnote is for analysis and learning. Respect copyright and the terms of the platform a video comes from, and only download what you are allowed to. `annotated.mp4` contains the original footage, so do not redistribute annotated copies of other people's videos without their permission. Take the technique, and make your own pictures with it.
+shotnote is for analysis and learning. Respect copyright and the terms of the platform a video comes from, and only download what you are allowed to. Both videos contain the original footage, so do not redistribute annotated copies of other people's videos without their permission. Take the technique, and make your own pictures with it.
 
 ## Repository layout
 
@@ -271,7 +318,7 @@ skills/shotnote/
   scripts/
     extract_shots.py              video or analysis folder → shots.json
     validate_annotations.py       checks both JSON files
-    render_overlay.py             annotations → annotated.mp4 or study.mp4
+    render_overlay.py             annotations → study.mp4, annotated.mp4
     export_docs.py                annotations → glossary.md, prompts.md
     importers/                    readers for reav and rea-video folders
 tests/                            unittest suites and a synthetic sample video
@@ -282,7 +329,8 @@ The other files in `scripts/` are modules these four share.
 ## Development
 
 ```sh
-python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -v                       # everything
+python3 -m unittest discover -s tests -p 'test_study.py' -v    # one file
 ```
 
 The tests need only Python and ffmpeg. They build their sample video from ffmpeg's test sources, so there is no video in the repository. The tests of the Pillow renderer are skipped when Pillow is not installed.

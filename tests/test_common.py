@@ -150,6 +150,49 @@ class LoadTaxonomy(TempDirCase):
         self.assertEqual(wide.aliases, ("WS", "Long Shot"))
         self.assertTrue(wide.explanation.startswith("Shows the whole subject"))
         self.assertEqual(wide.prompt, "wide shot, full body, environment visible")
+        self.assertEqual(wide.short, "whole subject and the place around it")
+        self.assertEqual(taxonomy.lookup("Hard Cut").short, "")  # its table has no such column
+
+    def test_columns_are_found_by_their_header(self) -> None:
+        cells = {
+            "Also called": "Push-In", "In short": "camera rolls closer", "Plain explanation": "Moves in.",
+            "Prompt keywords": "`dolly in`", "Notes": "ignored",
+        }
+        for order in (
+            ("Also called", "In short", "Plain explanation", "Prompt keywords"),
+            ("Prompt keywords", "Plain explanation", "Also called", "In short"),
+            ("In short", "Notes", "Prompt keywords", "Also called", "Plain explanation"),
+            ("also called", "IN SHORT", "plain explanation", "prompt keywords"),
+        ):
+            with self.subTest(order=order):
+                values = {key.casefold(): value for key, value in cells.items()}
+                row = " | ".join(values[column.casefold()] for column in order)
+                (term,) = self.load(
+                    f"## A\n| Term | {' | '.join(order)} |\n|{' --- |' * (len(order) + 1)}\n| Dolly-In | {row} |\n"
+                ).terms
+                self.assertEqual(
+                    term, _common.Term("Dolly-In", "A", ("Push-In",), "Moves in.", "dolly in", "camera rolls closer")
+                )
+
+    def test_a_table_without_a_required_column_is_skipped(self) -> None:
+        full = "## Good\n" + self.HEADER + "| Pan | | Text. | `pan` |\n"
+        for missing in ("Also called", "Plain explanation", "Prompt keywords"):
+            with self.subTest(missing):
+                kept = [c for c in ("Also called", "In short", "Plain explanation", "Prompt keywords") if c != missing]
+                partial = f"## Bad\n| Term | {' | '.join(kept)} |\n| --- | --- | --- | --- |\n| Tilt | a | b | c |\n"
+                self.assertEqual([t.name for t in self.load(partial + full).terms], ["Pan"])
+
+    def test_a_row_may_leave_the_short_text_empty(self) -> None:
+        taxonomy = self.load(
+            "## A\n| Term | Also called | Plain explanation | Prompt keywords | In short |\n| --- | --- | --- | --- | --- |\n"
+            "| Pan | | Text. | `pan` | |\n| Tilt | | Text. | `tilt` |\n| Cut | | Text. |\n| Truck | | Text. | `truck` | slides aside |\n"
+        )
+        self.assertEqual([(t.name, t.short) for t in taxonomy.terms], [("Pan", ""), ("Tilt", ""), ("Truck", "slides aside")])
+
+    def test_every_shipped_term_has_a_short_text_that_fits_the_hud(self) -> None:
+        terms = _common.load_taxonomy().terms
+        self.assertEqual([t.name for t in terms if not t.short], [])
+        self.assertEqual([(t.name, len(t.short)) for t in terms if len(t.short) > 40], [])
 
     def test_lookup_by_spelling_variant_and_alias(self) -> None:
         taxonomy = _common.load_taxonomy(MINI_TAXONOMY)
@@ -214,6 +257,23 @@ class LoadTaxonomy(TempDirCase):
         with self.assertRaises(ShotnoteError) as caught:
             _common.load_taxonomy(binary)
         self.assertEqual(str(caught.exception), f"{binary} is not a UTF-8 text file")
+
+
+class GlossaryFields(unittest.TestCase):
+    def test_every_form_of_an_entry(self) -> None:
+        for value, name, meaning, definition in (
+            (" 낮은 구도. ", "", "", "낮은 구도."),
+            ({"name": " 로우 앵글 ", "meaning": "올려다보기", "definition": "낮은 구도."}, "로우 앵글", "올려다보기", "낮은 구도."),
+            ({"meaning": "올려다보기"}, "", "올려다보기", ""),
+            ({"name": None, "meaning": 5, "definition": ["x"], "extra": "x"}, "", "", ""),
+            ({}, "", "", ""),
+            (None, "", "", ""),
+            (["x"], "", "", ""),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    _common.glossary_fields(value), {"name": name, "meaning": meaning, "definition": definition}
+                )
 
 
 class Run(TempDirCase):
@@ -587,6 +647,24 @@ class JsonFiles(TempDirCase):
             _common.load_json(path)
         path.write_text("3", encoding="utf-8")
         self.assertEqual(_common.load_json(path), 3)
+
+    def test_a_repeated_key_is_not_silently_dropped(self) -> None:
+        path = self.dir / "annotations.json"
+        for content, key in (
+            ('{"glossary": {"Low Angle": "a", "Close-Up": "b", "Low Angle": "c"}}', "Low Angle"),
+            ('{"shots": [{"shot_id": 1}, {"shot_id": 2, "end": 1, "end": 1}]}', "end"),
+            ('{"a": 1, "b": 2, "b": 3, "a": 4}', "b"),
+            ('{"샷": 1, "\\uc0f7": 2}', "샷"),
+        ):
+            with self.subTest(content):
+                path.write_text(content, encoding="utf-8")
+                with self.assertRaises(ShotnoteError) as caught:
+                    _common.load_json(path)
+                self.assertEqual(
+                    str(caught.exception), f"{path} is not valid JSON: the key {key!r} appears twice in one object"
+                )
+        path.write_text('{"a": {"a": 1}, "b": [{"a": 1}, {"a": 1}], "A": 1}', encoding="utf-8")
+        self.assertEqual(_common.load_json(path), {"a": {"a": 1}, "b": [{"a": 1}, {"a": 1}], "A": 1})
 
     def test_binary_and_utf16_files_are_named_as_not_utf8(self) -> None:
         for name, content in (("clip.mp4", b"\x00\x00\x00\x18ftyp\xff\x80"), ("utf16.json", '{"a": 1}'.encode("utf-16"))):

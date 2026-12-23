@@ -157,6 +157,10 @@ class DefaultFontTests(FontCase):
         self.assertEqual(fonts.resolve_font(None, HANGUL, "ko").family, "Pretendard")
         self.assertEqual(fonts.resolve_font(None, HANGUL + "ア", "ko").family, "Noto Sans CJK KR")
 
+    def test_the_words_of_the_hud_itself_count(self):
+        self.install("linux", Pretendard=LATIN, Noto_Sans_CJK_KR=LATIN + "용어")
+        self.assertEqual(fonts.resolve_font(None, "Low angle", "ko").family, "Noto Sans CJK KR")
+
     def test_emoji_do_not_disqualify_a_font(self):
         self.install("linux", Pretendard=LATIN + HANGUL, NanumGothic=LATIN + HANGUL)
         self.assertEqual(fonts.resolve_font(None, HANGUL + "🎬👍🏽", "ko").family, "Pretendard")
