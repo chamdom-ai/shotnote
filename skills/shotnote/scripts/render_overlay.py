@@ -539,7 +539,7 @@ def _picture_chain(source: Source) -> list[str]:
         chain.append(source.fit)
     if source.is_rgb:
         chain.append(f"scale=out_color_matrix={source.matrix}:out_range=tv")
-    elif source.full_range:
+    elif source.full_range and source.color_space in _SCALE_MATRICES:
         # Preserve the matrix and range when FFmpeg converts yuvj formats to yuv420p.
         chain.append(f"scale=in_range=pc:out_range=pc,setparams=colorspace={source.color_space}:range=full")
     return [*chain, "format=yuv420p"]
