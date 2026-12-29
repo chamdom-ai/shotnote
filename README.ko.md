@@ -4,11 +4,22 @@
 
 레퍼런스 영상 하나를 연출 가이드로 바꿔 줍니다.
 
+![커피가 천천히 떨어지다가 위에서 본 커피잔이 나타나며 멈추는 장면](docs/demo/coffee.webp)
+
+거품 사이의 짙은 원을 따라가 보세요. 컷이 바뀌면 바로 그 자리에 잔이 나타나요. 10초짜리 커피 광고에서 shotnote가 커피 줄기를 느리게 보여주고 매치 컷 순간을 멈춘 구간이에요.
+
+<sub>Mixkit · [커피 줄기](https://mixkit.co/free-stock-video/filling-a-white-cup-of-coffee-236/) · [커피잔](https://mixkit.co/free-stock-video/cup-of-coffee-on-top-of-coffee-beans-4992/)</sub>
+
+<details>
+<summary>내보낸 프롬프트 키워드로 새 장면 만들기</summary>
+
 ![원본, shotnote의 슬로 모션 해설, 같은 기법을 적용한 새 장면](docs/demo/shotnote.webp)
 
 첫 3초는 원본입니다. 0:03부터 shotnote가 영상을 느리게 재생하며 연출을 설명합니다. 0:09부터는 추출한 키워드를 달빛 아래 숲 장면에 적용했습니다. 두 영상은 AI로 생성한 이미지에 FFmpeg로 움직임을 더해 만들었습니다.
 
 `slow zoom in, centered figure, strong backlight`
+
+</details>
 
 ## 설치
 

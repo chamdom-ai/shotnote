@@ -4,11 +4,22 @@
 
 把任意参考视频变成一份导演手法指南。
 
+![慢放的咖啡水流切换到俯拍咖啡杯的定格画面](docs/demo/coffee.webp)
+
+留意泡沫中的深色圆圈。镜头一切，咖啡杯就出现在同一个位置。这段画面节选自一支 10 秒的咖啡广告，shotnote 慢放了倒咖啡的过程，并在匹配剪辑的瞬间定格。
+
+<sub>Mixkit · [倒咖啡](https://mixkit.co/free-stock-video/filling-a-white-cup-of-coffee-236/) · [咖啡杯](https://mixkit.co/free-stock-video/cup-of-coffee-on-top-of-coffee-beans-4992/)</sub>
+
+<details>
+<summary>用导出的提示词创作新场景</summary>
+
 ![原片、shotnote 慢放讲解和采用相同手法的新场景](docs/demo/shotnote.webp)
 
 前 3 秒是原片。0:03 起，shotnote 慢放并讲解镜头。0:09 起，我们将提取的关键词用在月光下的森林场景中。两段视频均由我们用 FFmpeg 为 AI 生成的静态图片添加动效制成。
 
 `slow zoom in, centered figure, strong backlight`
+
+</details>
 
 ## 安装
 
