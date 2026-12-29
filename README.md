@@ -4,6 +4,35 @@
 
 Turn any reference video into a directing guide.
 
+![The original shot, shotnote’s slow-motion guide and a new scene using the same techniques](docs/demo/shotnote.webp)
+
+The first 3 seconds show the original clip. At 0:03, shotnote slows it down and explains the shot. At 0:09, we reuse the exported keywords in a moonlit forest. We made both clips by animating AI-generated stills with FFmpeg.
+
+`slow zoom in, centered figure, strong backlight`
+
+## Install
+
+```sh
+npx skills add chamdom-ai/shotnote
+```
+
+The [`skills`](https://github.com/vercel-labs/skills) installer needs Node.js 22.20 or later. It installs into the current project and asks which agents to set up. To choose yourself:
+
+| For | Command |
+| --- | --- |
+| Claude Code | `npx skills add chamdom-ai/shotnote -a claude-code` |
+| Codex | `npx skills add chamdom-ai/shotnote -a codex` |
+| Cursor | `npx skills add chamdom-ai/shotnote -a cursor` |
+| omp and other agents that read `.agents/skills/` | `npx skills add chamdom-ai/shotnote -a universal` |
+| Several agents at once | `npx skills add chamdom-ai/shotnote -a claude-code -a codex` |
+| Every project on this computer | Add `-g` to the Claude Code, Codex or Cursor command |
+| No questions asked | Add `-y` |
+| Copies instead of symlinks | Add `--copy` |
+
+To look before installing, run `npx skills add chamdom-ai/shotnote --list`. To install without Node.js, copy the `skills/shotnote` folder into your agent's skills folder. Restart the agent if it does not see the new skill.
+
+## What you get
+
 shotnote is an [Agent Skill](https://agentskills.io). Give your coding agent a video and it takes the video apart shot by shot, then hands back `study.mp4`: the same video, which stops or goes into slow motion at the shots that need it. Text over the picture (a heads-up display, or HUD) tells you in plain words what directing went into the shot, and under that what each technique is called and what the name means.
 
 It is for people with no film training: you like how a video looks, and you want to know what it is doing and how to ask for it.
@@ -29,42 +58,6 @@ SHOT 02/08   00:02.00 – 00:03.50 · 1.50s                                     
 ```
 
 You also get the video with the same HUD at its original speed, a glossary of the techniques it uses, and a prompt for each shot to paste into an AI video model.
-
-## Demo
-
-> **Placeholder: the demo has not been recorded yet.** It will show a few seconds of a real video, before and after, from these files:
->
-> | Before | After |
-> | --- | --- |
-> | `docs/demo/before.gif` | `docs/demo/after.gif` |
-
-<!-- When both files exist, replace the block above with:
-| Before | After |
-| --- | --- |
-| ![The original clip](docs/demo/before.gif) | ![The same clip with the shotnote HUD](docs/demo/after.gif) |
-Use footage you have the right to publish.
--->
-
-## Install
-
-```sh
-npx skills add <owner>/shotnote
-```
-
-The [`skills`](https://github.com/vercel-labs/skills) installer needs Node.js 22.20 or later. It installs into the current project and asks which agents to set up. To choose yourself:
-
-| For | Command |
-| --- | --- |
-| Claude Code | `npx skills add <owner>/shotnote -a claude-code` |
-| Codex | `npx skills add <owner>/shotnote -a codex` |
-| Cursor | `npx skills add <owner>/shotnote -a cursor` |
-| omp and other agents that read `.agents/skills/` | `npx skills add <owner>/shotnote -a universal` |
-| Several agents at once | `npx skills add <owner>/shotnote -a claude-code -a codex` |
-| Every project on this computer | Add `-g` to the Claude Code, Codex or Cursor command |
-| No questions asked | Add `-y` |
-| Copies instead of symlinks | Add `--copy` |
-
-To look before installing, run `npx skills add <owner>/shotnote --list`. To install without Node.js, copy the `skills/shotnote` folder into your agent's skills folder. Restart the agent if it does not see the new skill.
 
 ## Requirements
 
@@ -346,7 +339,7 @@ python3 -m unittest discover -s tests -v                       # everything
 python3 -m unittest discover -s tests -p 'test_study.py' -v    # one file
 ```
 
-The tests need only Python and ffmpeg. They build their sample video from ffmpeg's test sources, so there is no video in the repository. The tests of the Pillow renderer are skipped when Pillow is not installed.
+The tests need only Python and ffmpeg. They build their sample video from ffmpeg's test sources. The tests of the Pillow renderer are skipped when Pillow is not installed.
 
 To test both ways of drawing the HUD when your own ffmpeg has no libass, put a build that has it at `.tools/ffmpeg/ffmpeg`, with `ffprobe` beside it. Git ignores the folder and the tests pick it up. `SHOTNOTE_FFMPEG=/path/to/ffmpeg` overrides it.
 

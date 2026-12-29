@@ -4,6 +4,35 @@
 
 参考動画を演出ガイドに変えます。
 
+![元の映像、shotnote のスロー解説、同じ技法を使った別のシーン](docs/demo/shotnote.webp)
+
+最初の3秒は元の映像です。0:03からは shotnote がスロー再生しながら演出を解説します。0:09からは、抽出したキーワードを月明かりの森のシーンに応用しました。どちらも AI で生成した静止画に FFmpeg で動きを加えたものです。
+
+`slow zoom in, centered figure, strong backlight`
+
+## インストール
+
+```sh
+npx skills add chamdom-ai/shotnote
+```
+
+[`skills`](https://github.com/vercel-labs/skills) インストーラーには Node.js 22.20 以降が必要です。現在のプロジェクトにインストールし、どのエージェントに設定するかを尋ねます。自分で選ぶ場合は次のようにします。
+
+| 対象 | コマンド |
+| --- | --- |
+| Claude Code | `npx skills add chamdom-ai/shotnote -a claude-code` |
+| Codex | `npx skills add chamdom-ai/shotnote -a codex` |
+| Cursor | `npx skills add chamdom-ai/shotnote -a cursor` |
+| omp など `.agents/skills/` を読むエージェント | `npx skills add chamdom-ai/shotnote -a universal` |
+| 複数のエージェントをまとめて | `npx skills add chamdom-ai/shotnote -a claude-code -a codex` |
+| このコンピューターのすべてのプロジェクト | Claude Code、Codex、Cursor のコマンドに `-g` を追加 |
+| 質問なしでインストール | `-y` を追加 |
+| シンボリックリンクではなくコピー | `--copy` を追加 |
+
+インストール前に中身を見るには `npx skills add chamdom-ai/shotnote --list` を実行します。Node.js なしでインストールするには、`skills/shotnote` フォルダーをエージェントのスキルフォルダーにコピーします。エージェントが新しいスキルを認識しない場合は、エージェントを再起動してください。
+
+## 出力内容
+
 shotnote は [Agent Skill](https://agentskills.io) です。コーディングエージェントに動画を渡すと、動画をショットごとに分解し、`study.mp4` を返します。`study.mp4` は同じ動画ですが、時間が必要なショットでは一時停止するかスローモーションになります。映像の上に重ねられる文字（HUD）が、そのショットにどんな演出が使われているかをやさしい言葉で伝え、その下に各技法の呼び名と、その名前の意味を示します。
 
 映画を学んだことがない人のためのツールです。ある動画の見た目が好きで、その動画が何をしているのか、そしてそれをどう指示すればよいのかを知りたいときに使います。
@@ -29,42 +58,6 @@ SHOT 02/08   00:02.00 – 00:03.50 · 1.50s                                     
 ```
 
 このほかに、同じ HUD を元の速度で重ねた動画、この動画が使っている技法の用語集、AI 動画モデルにそのまま貼り付けられるショットごとのプロンプトも得られます。
-
-## デモ
-
-> **プレースホルダー: デモはまだ録画していません。** 実際の動画の数秒を、適用前と適用後で見せる予定です。ファイルは次のとおりです。
->
-> | 適用前 | 適用後 |
-> | --- | --- |
-> | `docs/demo/before.gif` | `docs/demo/after.gif` |
-
-<!-- When both files exist, replace the block above with:
-| Before | After |
-| --- | --- |
-| ![The original clip](docs/demo/before.gif) | ![The same clip with the shotnote HUD](docs/demo/after.gif) |
-Use footage you have the right to publish.
--->
-
-## インストール
-
-```sh
-npx skills add <owner>/shotnote
-```
-
-[`skills`](https://github.com/vercel-labs/skills) インストーラーには Node.js 22.20 以降が必要です。現在のプロジェクトにインストールし、どのエージェントに設定するかを尋ねます。自分で選ぶ場合は次のようにします。
-
-| 対象 | コマンド |
-| --- | --- |
-| Claude Code | `npx skills add <owner>/shotnote -a claude-code` |
-| Codex | `npx skills add <owner>/shotnote -a codex` |
-| Cursor | `npx skills add <owner>/shotnote -a cursor` |
-| omp など `.agents/skills/` を読むエージェント | `npx skills add <owner>/shotnote -a universal` |
-| 複数のエージェントをまとめて | `npx skills add <owner>/shotnote -a claude-code -a codex` |
-| このコンピューターのすべてのプロジェクト | Claude Code、Codex、Cursor のコマンドに `-g` を追加 |
-| 質問なしでインストール | `-y` を追加 |
-| シンボリックリンクではなくコピー | `--copy` を追加 |
-
-インストール前に中身を見るには `npx skills add <owner>/shotnote --list` を実行します。Node.js なしでインストールするには、`skills/shotnote` フォルダーをエージェントのスキルフォルダーにコピーします。エージェントが新しいスキルを認識しない場合は、エージェントを再起動してください。
 
 ## 必要なもの
 
@@ -346,7 +339,7 @@ python3 -m unittest discover -s tests -v                       # everything
 python3 -m unittest discover -s tests -p 'test_study.py' -v    # one file
 ```
 
-テストに必要なのは Python と ffmpeg だけです。サンプル動画は ffmpeg のテストソースから作るので、リポジトリに動画は含まれていません。Pillow レンダラーのテストは、Pillow がインストールされていないとスキップされます。
+テストに必要なのは Python と ffmpeg だけです。サンプル動画は ffmpeg のテストソースから作ります。Pillow レンダラーのテストは、Pillow がインストールされていないとスキップされます。
 
 自分の ffmpeg に libass がないときに、HUD を描く 2 つの方法を両方テストするには、libass を持つビルドを `.tools/ffmpeg/ffmpeg` に置き、`ffprobe` をその隣に置きます。このフォルダーは Git に無視され、テストが自動的に見つけます。`SHOTNOTE_FFMPEG=/path/to/ffmpeg` を設定すると、こちらが優先されます。
 

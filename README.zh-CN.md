@@ -4,6 +4,35 @@
 
 把任意参考视频变成一份导演手法指南。
 
+![原片、shotnote 慢放讲解和采用相同手法的新场景](docs/demo/shotnote.webp)
+
+前 3 秒是原片。0:03 起，shotnote 慢放并讲解镜头。0:09 起，我们将提取的关键词用在月光下的森林场景中。两段视频均由我们用 FFmpeg 为 AI 生成的静态图片添加动效制成。
+
+`slow zoom in, centered figure, strong backlight`
+
+## 安装
+
+```sh
+npx skills add chamdom-ai/shotnote
+```
+
+[`skills`](https://github.com/vercel-labs/skills) 安装工具需要 Node.js 22.20 或更高版本。它会安装到当前项目，并询问要为哪些智能体配置。想自己选择的话：
+
+| 用途 | 命令 |
+| --- | --- |
+| Claude Code | `npx skills add chamdom-ai/shotnote -a claude-code` |
+| Codex | `npx skills add chamdom-ai/shotnote -a codex` |
+| Cursor | `npx skills add chamdom-ai/shotnote -a cursor` |
+| omp 以及其他读取 `.agents/skills/` 的智能体 | `npx skills add chamdom-ai/shotnote -a universal` |
+| 同时安装到多个智能体 | `npx skills add chamdom-ai/shotnote -a claude-code -a codex` |
+| 这台电脑上的所有项目 | 在 Claude Code、Codex 或 Cursor 的命令后加 `-g` |
+| 不询问直接安装 | 加 `-y` |
+| 用复制代替符号链接 | 加 `--copy` |
+
+安装前想先看看，运行 `npx skills add chamdom-ai/shotnote --list`。不用 Node.js 安装的话，把 `skills/shotnote` 文件夹复制到你的智能体的技能文件夹里。如果智能体没有识别出新技能，重启智能体。
+
+## 输出内容
+
 shotnote 是一个 [Agent Skill](https://agentskills.io)。把视频交给你的编程智能体，它会把视频逐个镜头拆开，然后返回 `study.mp4`：同一段视频，但在需要时间的镜头处会暂停或进入慢动作。画面上叠加的文字（HUD）用通俗的话告诉你这个镜头用了什么导演手法，并在下方说明每种技法叫什么、这个名字是什么意思。
 
 它面向没有学过电影的人：你喜欢某个视频的样子，想知道它在做什么，以及该怎么把它描述出来。
@@ -29,42 +58,6 @@ SHOT 02/08   00:02.00 – 00:03.50 · 1.50s                                     
 ```
 
 你还会得到一段以原速叠加同样 HUD 的视频、一份这个视频所用技法的术语表，以及每个镜头一条、可直接粘贴到 AI 视频模型里的提示词。
-
-## 演示
-
-> **占位：演示尚未录制。** 它将用下面这些文件，展示一段真实视频应用前后的几秒钟：
->
-> | 应用前 | 应用后 |
-> | --- | --- |
-> | `docs/demo/before.gif` | `docs/demo/after.gif` |
-
-<!-- When both files exist, replace the block above with:
-| Before | After |
-| --- | --- |
-| ![The original clip](docs/demo/before.gif) | ![The same clip with the shotnote HUD](docs/demo/after.gif) |
-Use footage you have the right to publish.
--->
-
-## 安装
-
-```sh
-npx skills add <owner>/shotnote
-```
-
-[`skills`](https://github.com/vercel-labs/skills) 安装工具需要 Node.js 22.20 或更高版本。它会安装到当前项目，并询问要为哪些智能体配置。想自己选择的话：
-
-| 用途 | 命令 |
-| --- | --- |
-| Claude Code | `npx skills add <owner>/shotnote -a claude-code` |
-| Codex | `npx skills add <owner>/shotnote -a codex` |
-| Cursor | `npx skills add <owner>/shotnote -a cursor` |
-| omp 以及其他读取 `.agents/skills/` 的智能体 | `npx skills add <owner>/shotnote -a universal` |
-| 同时安装到多个智能体 | `npx skills add <owner>/shotnote -a claude-code -a codex` |
-| 这台电脑上的所有项目 | 在 Claude Code、Codex 或 Cursor 的命令后加 `-g` |
-| 不询问直接安装 | 加 `-y` |
-| 用复制代替符号链接 | 加 `--copy` |
-
-安装前想先看看，运行 `npx skills add <owner>/shotnote --list`。不用 Node.js 安装的话，把 `skills/shotnote` 文件夹复制到你的智能体的技能文件夹里。如果智能体没有识别出新技能，重启智能体。
 
 ## 环境要求
 
@@ -346,7 +339,7 @@ python3 -m unittest discover -s tests -v                       # everything
 python3 -m unittest discover -s tests -p 'test_study.py' -v    # one file
 ```
 
-测试只需要 Python 和 ffmpeg。它们用 ffmpeg 的测试源生成示例视频，所以仓库里没有视频文件。没安装 Pillow 时，Pillow 渲染器的测试会被跳过。
+测试只需要 Python 和 ffmpeg。它们用 ffmpeg 的测试源生成示例视频。没安装 Pillow 时，Pillow 渲染器的测试会被跳过。
 
 当你自己的 ffmpeg 没有 libass 时，要测试两种 HUD 绘制方式，就把带 libass 的构建放到 `.tools/ffmpeg/ffmpeg`，并在旁边放上 `ffprobe`。Git 会忽略这个文件夹，测试会自动找到它。设置 `SHOTNOTE_FFMPEG=/path/to/ffmpeg` 可以覆盖它。
 

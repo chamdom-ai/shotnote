@@ -4,6 +4,35 @@
 
 레퍼런스 영상 하나를 연출 가이드로 바꿔 줍니다.
 
+![원본, shotnote의 슬로 모션 해설, 같은 기법을 적용한 새 장면](docs/demo/shotnote.webp)
+
+첫 3초는 원본입니다. 0:03부터 shotnote가 영상을 느리게 재생하며 연출을 설명합니다. 0:09부터는 추출한 키워드를 달빛 아래 숲 장면에 적용했습니다. 두 영상은 AI로 생성한 이미지에 FFmpeg로 움직임을 더해 만들었습니다.
+
+`slow zoom in, centered figure, strong backlight`
+
+## 설치
+
+```sh
+npx skills add chamdom-ai/shotnote
+```
+
+[`skills`](https://github.com/vercel-labs/skills) 설치 도구는 Node.js 22.20 이상이 필요합니다. 현재 프로젝트에 설치하면서 어떤 에이전트에 설정할지 묻습니다. 직접 고르려면 이렇게 합니다.
+
+| 대상 | 명령 |
+| --- | --- |
+| Claude Code | `npx skills add chamdom-ai/shotnote -a claude-code` |
+| Codex | `npx skills add chamdom-ai/shotnote -a codex` |
+| Cursor | `npx skills add chamdom-ai/shotnote -a cursor` |
+| omp 등 `.agents/skills/`를 읽는 에이전트 | `npx skills add chamdom-ai/shotnote -a universal` |
+| 여러 에이전트 한꺼번에 | `npx skills add chamdom-ai/shotnote -a claude-code -a codex` |
+| 이 컴퓨터의 모든 프로젝트 | Claude Code, Codex, Cursor 명령에 `-g` 추가 |
+| 질문 없이 설치 | `-y` 추가 |
+| 심볼릭 링크 대신 복사 | `--copy` 추가 |
+
+설치 전에 내용을 보려면 `npx skills add chamdom-ai/shotnote --list`를 실행합니다. Node.js 없이 설치하려면 `skills/shotnote` 폴더를 에이전트의 스킬 폴더에 복사합니다. 에이전트가 새 스킬을 알아보지 못하면 에이전트를 다시 시작합니다.
+
+## 결과물
+
 shotnote는 [Agent Skill](https://agentskills.io)입니다. 코딩 에이전트에게 영상을 주면 영상을 샷 단위로 나누고 `study.mp4`를 돌려줍니다. `study.mp4`는 같은 영상이지만, 시간이 필요한 샷에서는 멈추거나 느린 화면으로 넘어갑니다. 화면 위에 올라가는 글자(HUD)가 그 샷에 어떤 연출이 들어갔는지 쉬운 말로 알려 주고, 그 아래에서 각 기법을 뭐라고 부르는지와 그 이름이 무슨 뜻인지 보여 줍니다.
 
 영화 공부를 따로 하지 않은 사람을 위한 도구입니다. 어떤 영상이 좋아 보이는데, 그 영상이 무엇을 하고 있는지, 그리고 그걸 어떻게 요청해야 하는지 알고 싶을 때 씁니다.
@@ -29,42 +58,6 @@ SHOT 02/08   00:02.00 – 00:03.50 · 1.50s                                     
 ```
 
 이 밖에도 같은 HUD를 원래 속도로 입힌 영상, 이 영상이 쓰는 기법 용어집, 그리고 AI 영상 모델에 바로 붙여 넣을 수 있는 샷별 프롬프트를 받습니다.
-
-## 데모
-
-> **자리 표시: 데모는 아직 녹화하지 않았습니다.** 실제 영상의 몇 초를 적용 전과 후로 보여 줄 예정이며, 파일은 다음과 같습니다.
->
-> | 적용 전 | 적용 후 |
-> | --- | --- |
-> | `docs/demo/before.gif` | `docs/demo/after.gif` |
-
-<!-- When both files exist, replace the block above with:
-| Before | After |
-| --- | --- |
-| ![The original clip](docs/demo/before.gif) | ![The same clip with the shotnote HUD](docs/demo/after.gif) |
-Use footage you have the right to publish.
--->
-
-## 설치
-
-```sh
-npx skills add <owner>/shotnote
-```
-
-[`skills`](https://github.com/vercel-labs/skills) 설치 도구는 Node.js 22.20 이상이 필요합니다. 현재 프로젝트에 설치하면서 어떤 에이전트에 설정할지 묻습니다. 직접 고르려면 이렇게 합니다.
-
-| 대상 | 명령 |
-| --- | --- |
-| Claude Code | `npx skills add <owner>/shotnote -a claude-code` |
-| Codex | `npx skills add <owner>/shotnote -a codex` |
-| Cursor | `npx skills add <owner>/shotnote -a cursor` |
-| omp 등 `.agents/skills/`를 읽는 에이전트 | `npx skills add <owner>/shotnote -a universal` |
-| 여러 에이전트 한꺼번에 | `npx skills add <owner>/shotnote -a claude-code -a codex` |
-| 이 컴퓨터의 모든 프로젝트 | Claude Code, Codex, Cursor 명령에 `-g` 추가 |
-| 질문 없이 설치 | `-y` 추가 |
-| 심볼릭 링크 대신 복사 | `--copy` 추가 |
-
-설치 전에 내용을 보려면 `npx skills add <owner>/shotnote --list`를 실행합니다. Node.js 없이 설치하려면 `skills/shotnote` 폴더를 에이전트의 스킬 폴더에 복사합니다. 에이전트가 새 스킬을 알아보지 못하면 에이전트를 다시 시작합니다.
 
 ## 요구 사항
 
@@ -346,7 +339,7 @@ python3 -m unittest discover -s tests -v                       # everything
 python3 -m unittest discover -s tests -p 'test_study.py' -v    # one file
 ```
 
-테스트에는 Python과 ffmpeg만 필요합니다. 샘플 영상은 ffmpeg의 테스트 소스로 만들기 때문에 저장소에는 영상이 없습니다. Pillow 렌더러 테스트는 Pillow가 설치되어 있지 않으면 건너뜁니다.
+테스트에는 Python과 ffmpeg만 필요합니다. 샘플 영상은 ffmpeg의 테스트 소스로 만듭니다. Pillow 렌더러 테스트는 Pillow가 설치되어 있지 않으면 건너뜁니다.
 
 자신의 ffmpeg에 libass가 없을 때 HUD를 그리는 두 방식을 모두 테스트하려면, libass가 있는 빌드를 `.tools/ffmpeg/ffmpeg`에 두고 `ffprobe`를 옆에 둡니다. 이 폴더는 Git이 무시하고, 테스트가 알아서 찾습니다. `SHOTNOTE_FFMPEG=/path/to/ffmpeg`를 지정하면 이보다 우선합니다.
 
