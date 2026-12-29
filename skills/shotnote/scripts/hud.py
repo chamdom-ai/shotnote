@@ -240,9 +240,10 @@ class HudStyle:
     max_prompt_lines: int
     min_text_scale: float = MIN_TEXT_SCALE
     bar_color: RGB = (10, 12, 16)
-    bar_opacity: float = 0.78
+    bar_opacity: float = 0.86
+    track_color: RGB = (77, 87, 102)
     text_color: RGB = (255, 255, 255)  # explanation
-    muted_color: RGB = (176, 186, 197)  # timecode, separators, the parenthesis after a term
+    muted_color: RGB = (204, 213, 224)  # timecode, separators, the parenthesis after a term
     accent_color: RGB = (255, 199, 64)  # shot label, badge, term and PROMPT labels
     term_color: RGB = (125, 211, 252)  # the name of a term
     prompt_color: RGB = (167, 243, 208)

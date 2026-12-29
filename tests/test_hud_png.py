@@ -167,6 +167,22 @@ def reads(*terms: HudTerm) -> str:
 class LayoutTests(unittest.TestCase):
     style = make_style(1280, 720)
 
+    def test_progress_tracks_shots_and_omits_unknown_or_single_totals(self):
+        for total in (0, 1):
+            self.assertEqual(len(lay_out(card(total=total)).rects), 2)
+        for width, height in (*FRAMES, *TINY_FRAMES):
+            style = make_style(width, height)
+            for number in (1, 2, 4):
+                layout = lay_out(card(number=number, total=4), width, height)
+                top, bottom, *progress = layout.rects
+                fill = progress[-1]
+                self.assertEqual(fill.color, style.accent_color)
+                self.assertEqual(fill.x, style.margin_x)
+                self.assertEqual(fill.w, round((width - 2 * style.margin_x) * number / 4))
+                self.assertLessEqual(fill.y + fill.h, top.h)
+                self.assertEqual(sum(rect.w for rect in progress), width - 2 * style.margin_x)
+                self.assertEqual(len(progress), 1 if number == 4 else 2)
+
     def body(self, explanation: str, width=1280, height=720) -> list[str]:
         layout = lay_out(card(explanation), width, height)
         return [run.text for run in lines_in(layout, self.style.text_color)]
@@ -174,7 +190,7 @@ class LayoutTests(unittest.TestCase):
     def assert_tidy(self, layout: hud_png.Layout, width: int, height: int, measure=columns, ascent=0.9, descent=0.3):
         """Everything is inside the margins and inside its bar, and no two pieces of text touch."""
         style = make_style(width, height)
-        top, bottom = layout.rects
+        top, bottom = layout.rects[:2]
         self.assertEqual((top.y, bottom.y + bottom.h), (0, height))
         self.assertLess(top.h, bottom.y)
         boxes = []
