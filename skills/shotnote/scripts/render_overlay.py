@@ -539,6 +539,9 @@ def _picture_chain(source: Source) -> list[str]:
         chain.append(source.fit)
     if source.is_rgb:
         chain.append(f"scale=out_color_matrix={source.matrix}:out_range=tv")
+    elif source.full_range and source.color_space in _SCALE_MATRICES:
+        # Preserve the matrix and range when FFmpeg converts yuvj formats to yuv420p.
+        chain.append(f"scale=in_range=pc:out_range=pc,setparams=colorspace={source.color_space}:range=full")
     return [*chain, "format=yuv420p"]
 
 
@@ -1037,9 +1040,11 @@ def _graph_option(ffmpeg: str) -> str:
     return "-filter_complex_script" if "\n-filter_complex_script" in _options(ffmpeg) else "-/filter_complex"
 
 
-def _timestamp_options(ffmpeg: str, time_base: Fraction) -> list[str]:
+def _timestamp_options(ffmpeg: str, time_base: Fraction, rate: Fraction | None = None) -> list[str]:
     """Hand every frame to the encoder at its own time. By default ffmpeg rounds times to the frame rate."""
     mode = "-fps_mode" if "\n-fps_mode" in _options(ffmpeg) else "-vsync"
+    if rate is not None:
+        return [mode, "cfr", "-r:v", str(rate)]
     return [mode, "vfr", "-enc_time_base:v", f"{time_base.numerator}:{time_base.denominator}"]
 
 
@@ -1138,12 +1143,17 @@ def render(
             audio = ["-map", f"0:{source.audio_index}", "-c:a", "copy"]
         else:
             audio = ["-map", f"0:{source.audio_index}", *_audio_encoder(ffmpeg, source.audio_bitrate)]
+    # FFmpeg 7 can write a zero-duration final packet in VFR mode. Use CFR only
+    # for regular, zero-based overlays with no extended final frame.
+    rate = None
+    if source.constant_rate and not timeline.pieces and timeline.ticks[0] == 0 and timeline.last_length is None:
+        rate = source.rate
     (work / "graph.txt").write_text(";\n".join(graph), encoding="utf-8")
     return _run_ffmpeg([
         ffmpeg, "-hide_banner", "-nostdin", "-y", "-nostats", "-loglevel", "level+info", "-progress", "pipe:1",
         *inputs, _graph_option(ffmpeg), "graph.txt",
         "-map", "[v]", *_video_encoder(ffmpeg, source, crf), "-pix_fmt", "yuv420p",
-        *_timestamp_options(ffmpeg, timeline.time_base), *_last_frame_options(ffmpeg, timeline), *audio,
+        *_timestamp_options(ffmpeg, timeline.time_base, rate), *_last_frame_options(ffmpeg, timeline), *audio,
         # Chapter marks would point at the wrong places once shots last longer.
         *(["-map_chapters", "-1"] if timeline.pieces else []),
         "-max_muxing_queue_size", "4096", "-movflags", "+faststart", "-f", "mp4", str(out),

@@ -4,11 +4,22 @@
 
 参考動画を演出ガイドに変えます。
 
+![コーヒーを注ぐスロー映像から真上のカップの静止画に切り替わる場面](docs/demo/coffee.webp)
+
+泡の中の黒い円に注目してください。カットが変わると、同じ位置にカップが現れます。10秒のコーヒー広告から、shotnote が注ぐ様子をスロー再生し、マッチカットの瞬間で止める部分を抜き出しました。
+
+<sub>Mixkit · [注ぐ場面](https://mixkit.co/free-stock-video/filling-a-white-cup-of-coffee-236/) · [カップ](https://mixkit.co/free-stock-video/cup-of-coffee-on-top-of-coffee-beans-4992/)</sub>
+
+<details>
+<summary>書き出したプロンプトのキーワードを別のシーンに応用する</summary>
+
 ![元の映像、shotnote のスロー解説、同じ技法を使った別のシーン](docs/demo/shotnote.webp)
 
 最初の3秒は元の映像です。0:03からは shotnote がスロー再生しながら演出を解説します。0:09からは、抽出したキーワードを月明かりの森のシーンに応用しました。どちらも AI で生成した静止画に FFmpeg で動きを加えたものです。
 
 `slow zoom in, centered figure, strong backlight`
+
+</details>
 
 ## インストール
 

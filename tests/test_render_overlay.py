@@ -399,6 +399,15 @@ class RendererCases:
                 self.assertLess(sorted(raw)[len(raw) // 2], 60, "a dark bar")
                 self.assertGreater(max(raw), 150, "with light text")
 
+    def test_full_range_ycgco_needs_no_scale_for_yuv420p(self):
+        annotations = annotate(self.folder / "full.json", [(0, 1)])
+        video, out = self.folder / "full.mkv", self.folder / "full.mp4"
+        ffmpeg("-f", "lavfi", "-i", "color=s=320x180:d=1", "-vf",
+               "format=yuv420p,setparams=colorspace=ycgco:range=full", "-c:v", "ffv1",
+               "-color_range", "pc", "-colorspace", "ycgco", video)
+        helpers.run_script("render_overlay.py", video, annotations, "-o", out, "--renderer", self.renderer)
+        self.assertGreater(max(luma(out, "320:20:0:0")), 150, "light text on black")
+
     def test_white_text_is_not_dazzling_in_hdr(self):
         style = lambda w, h: dataclasses.replace(make_style(w, h), bar_color=(255, 255, 255), bar_opacity=1.0)  # noqa: E731
         annotations = annotate(self.folder / "hdr.json", [(0, 1)])

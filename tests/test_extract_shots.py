@@ -41,7 +41,7 @@ def ffmpeg(*args: object) -> None:
 
 def image_size(path: Path) -> tuple[int, int]:
     out = _common.run([_common.find_ffprobe(CHOSEN_FFMPEG), "-v", "error", "-show_entries", "stream=width,height",
-                       "-of", "csv=p=0", str(path)]).stdout
+                       "-of", "csv=p=0", "-f", "image2", "-pattern_type", "none", str(path)]).stdout
     width, height = out.strip().split(",")[:2]
     return int(width), int(height)
 

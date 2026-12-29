@@ -524,7 +524,17 @@ def layout_card(
     runs += [run._replace(baseline=run.baseline + bar_y) for run in placed]
     bottom_bar = Rect(0, bar_y, style.width, bar_height, style.bar_color, style.bar_opacity)
 
-    return Layout((top_bar, bottom_bar), tuple(runs), *badge_shapes)
+    # Show shot position, independent of playback speed and hold duration.
+    rects = [top_bar, bottom_bar]
+    if card.total > 1:
+        thickness = max(1, round(style.pad_y / 4))
+        y = top_bar.h - style.pad_y // 2
+        width = right - left
+        filled = max(1, round(width * card.number / card.total))
+        if filled < width:
+            rects.append(Rect(left + filled, y, width - filled, thickness, style.track_color, 1.0))
+        rects.append(Rect(left, y, filled, thickness, style.accent_color, 1.0))
+    return Layout(tuple(rects), tuple(runs), *badge_shapes)
 
 
 # --- Backends ---------------------------------------------------------------------------------

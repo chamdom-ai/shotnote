@@ -4,11 +4,22 @@
 
 Turn any reference video into a directing guide.
 
+![Coffee pouring in slow motion cuts to a freeze-frame of a cup seen from above](docs/demo/coffee.webp)
+
+Follow the dark circle in the foam. At the cut, the cup appears in the same spot. This excerpt from a 10-second coffee ad shows how shotnote slows the pour and freezes the match cut.
+
+<sub>Mixkit · [Pour](https://mixkit.co/free-stock-video/filling-a-white-cup-of-coffee-236/) · [Cup](https://mixkit.co/free-stock-video/cup-of-coffee-on-top-of-coffee-beans-4992/)</sub>
+
+<details>
+<summary>Reuse the exported prompt keywords in a new scene</summary>
+
 ![The original shot, shotnote’s slow-motion guide and a new scene using the same techniques](docs/demo/shotnote.webp)
 
 The first 3 seconds show the original clip. At 0:03, shotnote slows it down and explains the shot. At 0:09, we reuse the exported keywords in a moonlit forest. We made both clips by animating AI-generated stills with FFmpeg.
 
 `slow zoom in, centered figure, strong backlight`
+
+</details>
 
 ## Install
 
